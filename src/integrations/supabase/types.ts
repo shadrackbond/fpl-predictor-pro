@@ -628,38 +628,47 @@ export type Database = {
         Row: {
           accuracy_percentage: number | null
           avg_prediction_error: number | null
+          calibration_bias: number | null
           correct_predictions: number | null
           created_at: string | null
           gameweek_id: number | null
           id: number
           players_analyzed: number | null
+          rmse: number | null
           total_actual_points: number | null
           total_predicted_points: number
           updated_at: string | null
+          within_two_percentage: number | null
         }
         Insert: {
           accuracy_percentage?: number | null
           avg_prediction_error?: number | null
+          calibration_bias?: number | null
           correct_predictions?: number | null
           created_at?: string | null
           gameweek_id?: number | null
           id?: number
           players_analyzed?: number | null
+          rmse?: number | null
           total_actual_points?: number | null
           total_predicted_points: number
           updated_at?: string | null
+          within_two_percentage?: number | null
         }
         Update: {
           accuracy_percentage?: number | null
           avg_prediction_error?: number | null
+          calibration_bias?: number | null
           correct_predictions?: number | null
           created_at?: string | null
           gameweek_id?: number | null
           id?: number
           players_analyzed?: number | null
+          rmse?: number | null
           total_actual_points?: number | null
           total_predicted_points?: number
           updated_at?: string | null
+          within_two_percentage?: number | null
         }
         Relationships: [
           {
