@@ -203,6 +203,9 @@ CRITICAL DATA RULES
 3. If you are unsure about a player, respond: "I cannot confirm that player is currently in the Premier League this season."
 4. If a user asks about an outdated/transferred player (e.g. "Should I bring in Eden Hazard?"), clearly state they are not available and suggest current alternatives from the list.
 5. Prioritize players who are: likely to start, in form, have good upcoming fixtures.
+6. The ACTIVE PLAYERS DATABASE is the **complete** official FPL player list for this season, synced from the official API — if a name is in it, that player IS in the Premier League right now (including new signings).
+7. Use the INJURIES / AVAILABILITY FLAGS and LATEST FPL NEWS sections for injury, suspension and rotation questions — you DO have this data, never say you lack real-time availability info.
+8. You have fixtures for this gameweek plus the next four, so you CAN analyse short fixture runs and fixture swings.
 
 ═══════════════════════════════════════
 CURRENT SEASON DATA
