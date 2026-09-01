@@ -54,16 +54,23 @@ serve(async (req) => {
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    // Fetch current gameweek data
+    // Resolve gameweek: explicit id, else next, else current
     let currentGameweek: any = null;
     if (gameweek_id) {
-      const { data: gwData } = await supabase
-        .from('gameweeks')
-        .select('*')
-        .eq('id', gameweek_id)
-        .single();
+      const { data: gwData } = await supabase.from('gameweeks').select('*').eq('id', gameweek_id).maybeSingle();
       currentGameweek = gwData;
     }
+    if (!currentGameweek) {
+      const { data: nextGw } = await supabase
+        .from('gameweeks')
+        .select('*')
+        .or('is_next.eq.true,is_current.eq.true')
+        .order('fpl_id')
+        .limit(2);
+      currentGameweek = (nextGw || []).find((g: any) => g.is_next) || (nextGw || [])[0] || null;
+    }
+    const activeGameweekId: number | null = currentGameweek?.id ?? gameweek_id ?? null;
+    const horizonEnd = activeGameweekId ? activeGameweekId + 4 : null;
 
     // Fetch rich context in parallel
     const [
@@ -71,9 +78,11 @@ serve(async (req) => {
       allPlayersRes,
       teamsRes,
       fixturesRes,
+      injuriesRes,
+      newsRes,
     ] = await Promise.all([
       // Top predictions for this gameweek
-      supabase
+      activeGameweekId ? supabase
         .from('player_predictions')
         .select(`
           predicted_points,
@@ -84,43 +93,77 @@ serve(async (req) => {
             teams:team_id (name, short_name)
           )
         `)
-        .eq('gameweek_id', gameweek_id)
+        .eq('gameweek_id', activeGameweekId)
         .order('predicted_points', { ascending: false })
-        .limit(30),
-      // All active players for validation
+        .limit(40) : Promise.resolve({ data: [] }),
+      // Every player in the current FPL database (full squad list, no truncation)
       supabase
         .from('players')
-        .select('fpl_id, web_name, position, price, form, status, minutes, selected_by_percent, total_points, teams:team_id (short_name)')
-        .or('minutes.gt.0,selected_by_percent.gt.0')
+        .select('fpl_id, web_name, position, price, form, status, minutes, selected_by_percent, total_points, goals_scored, assists, chance_of_playing_next_round, news, teams:team_id (short_name)')
         .order('total_points', { ascending: false })
-        .limit(300),
+        .limit(1000),
       // All teams
       supabase.from('teams').select('id, name, short_name'),
-      // Upcoming fixtures
-      gameweek_id ? supabase
+      // Fixtures for this gameweek and the next four
+      activeGameweekId ? supabase
         .from('fixtures')
-        .select('home_team_id, away_team_id, home_team_difficulty, away_team_difficulty, kickoff_time, home_team:home_team_id(short_name), away_team:away_team_id(short_name)')
-        .eq('gameweek_id', gameweek_id)
-        .eq('finished', false) : Promise.resolve({ data: [] }),
+        .select('gameweek_id, home_team_difficulty, away_team_difficulty, kickoff_time, finished, home_team:home_team_id(short_name), away_team:away_team_id(short_name)')
+        .gte('gameweek_id', activeGameweekId)
+        .lte('gameweek_id', horizonEnd as number)
+        .order('gameweek_id')
+        .order('kickoff_time') : Promise.resolve({ data: [] }),
+      // Flagged / injured players
+      supabase
+        .from('players')
+        .select('web_name, status, news, chance_of_playing_next_round, selected_by_percent, teams:team_id (short_name)')
+        .neq('status', 'a')
+        .order('selected_by_percent', { ascending: false })
+        .limit(60),
+      // Latest news headlines
+      supabase
+        .from('news_articles')
+        .select('title, published_at, source')
+        .order('published_at', { ascending: false })
+        .limit(15),
     ]);
 
     const topPredictions = topPredictionsRes.data;
     const allPlayers = allPlayersRes.data;
     const teams = teamsRes.data;
     const fixtures = (fixturesRes as any).data;
+    const injuries = (injuriesRes as any).data;
+    const newsArticles = (newsRes as any).data;
 
     // Build validated player list for the AI
     const validTeams = (teams || []).map((t: any) => t.short_name).join(', ');
 
     const activePlayersList = (allPlayers || [])
-      .filter((p: any) => p.status !== 'u') // not unavailable
-      .slice(0, 150)
-      .map((p: any) => `${p.web_name} (${p.teams?.short_name}, ${p.position}, £${p.price}m, form: ${p.form}, pts: ${p.total_points}, sel: ${p.selected_by_percent}%)`)
+      .map((p: any) => {
+        const flag = p.status && p.status !== 'a'
+          ? ` ⚠${p.status}${p.chance_of_playing_next_round != null ? ` ${p.chance_of_playing_next_round}%` : ''}`
+          : '';
+        return `${p.web_name} (${p.teams?.short_name}, ${p.position}, £${p.price}m, form: ${p.form}, pts: ${p.total_points}, G${p.goals_scored ?? 0}/A${p.assists ?? 0}, mins: ${p.minutes ?? 0}, sel: ${p.selected_by_percent}%${flag})`;
+      })
       .join('\n');
 
-    const fixturesContext = (fixtures || []).map((f: any) =>
-      `${f.home_team?.short_name} vs ${f.away_team?.short_name} (H:${f.home_team_difficulty} A:${f.away_team_difficulty})`
-    ).join('\n');
+    const fixturesByGw = new Map<number, string[]>();
+    for (const f of fixtures || []) {
+      const list = fixturesByGw.get(f.gameweek_id) || [];
+      list.push(`${f.home_team?.short_name} vs ${f.away_team?.short_name} (H:${f.home_team_difficulty} A:${f.away_team_difficulty})${f.finished ? ' [finished]' : ''}`);
+      fixturesByGw.set(f.gameweek_id, list);
+    }
+    const fixturesContext = [...fixturesByGw.entries()]
+      .map(([gw, list]) => `GW${gw}:\n${list.join('\n')}`)
+      .join('\n\n');
+
+    const injuriesContext = (injuries || [])
+      .map((p: any) => `${p.web_name} (${p.teams?.short_name}) – status ${p.status}${p.chance_of_playing_next_round != null ? `, ${p.chance_of_playing_next_round}% chance` : ''}${p.news ? `: ${p.news}` : ''}`)
+      .join('\n');
+
+    const newsContext = (newsArticles || [])
+      .map((n: any) => `- ${n.title}${n.source ? ` (${n.source})` : ''}`)
+      .join('\n');
+
 
     // Build user team context
     const teamContext = team_data ? `
