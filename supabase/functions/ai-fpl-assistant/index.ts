@@ -208,14 +208,21 @@ CRITICAL DATA RULES
 CURRENT SEASON DATA
 ═══════════════════════════════════════
 
-GAMEWEEK: ${currentGameweek?.name || 'Unknown'}
+GAMEWEEK: ${currentGameweek?.name || 'Unknown'} (id ${activeGameweekId ?? 'unknown'})
 DEADLINE: ${currentGameweek?.deadline_time || 'Unknown'}
+DATA SNAPSHOT TIME: ${new Date().toISOString()}
 
 PREMIER LEAGUE TEAMS THIS SEASON:
 ${validTeams}
 
-THIS GAMEWEEK'S FIXTURES:
+FIXTURES (this gameweek + next 4, difficulty 1=easy 5=hard):
 ${fixturesContext || 'No fixture data available'}
+
+INJURIES / AVAILABILITY FLAGS (status: d=doubtful, i=injured, s=suspended, u=unavailable, n=not in squad):
+${injuriesContext || 'No flagged players in the current data.'}
+
+LATEST FPL NEWS HEADLINES:
+${newsContext || 'No news articles loaded.'}
 
 ${topPlayersContext}
 
@@ -223,8 +230,9 @@ ${teamContext}
 
 ${riskContext}
 
-ACTIVE PLAYERS DATABASE (current season only):
+ACTIVE PLAYERS DATABASE (complete current-season FPL player list, ${(allPlayers || []).length} players):
 ${activePlayersList || 'No player data loaded - give general advice only.'}
+
 
 ═══════════════════════════════════════
 FPL KNOWLEDGE TO APPLY
