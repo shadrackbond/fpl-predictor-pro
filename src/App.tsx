@@ -2,7 +2,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
@@ -14,7 +14,8 @@ import OAuthConsent from "./pages/OAuthConsent";
 const queryClient = new QueryClient();
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, isEmailVerified, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -28,11 +29,17 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/" replace />;
   }
 
+  if (!isEmailVerified) {
+    const nextPath = `${location.pathname}${location.search}${location.hash}`;
+    return <Navigate to={`/auth?mode=verify-email&next=${encodeURIComponent(nextPath)}`} replace />;
+  }
+
   return <>{children}</>;
 }
 
 function PublicRoute({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, isEmailVerified, loading } = useAuth();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const nextParam = searchParams.get("next");
   const nextPath =
@@ -46,11 +53,13 @@ function PublicRoute({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // If user is logged in, redirect to the app (or the preserved destination)
-  if (user) {
+  if (user && isEmailVerified) {
     return <Navigate to={nextPath} replace />;
   }
 
+  if (user && !isEmailVerified && location.pathname !== "/auth") {
+    return <Navigate to={`/auth?mode=verify-email&next=${encodeURIComponent(nextPath)}`} replace />;
+  }
 
   return <>{children}</>;
 }
