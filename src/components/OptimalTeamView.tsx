@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { OptimalTeam, PlayerPrediction, Player } from '@/types/fpl';
 import { Users, Trophy, Target } from 'lucide-react';
+import { OptimalXIPointsHistory } from './OptimalXIPointsHistory';
 
 interface OptimalTeamViewProps {
   optimalTeam: OptimalTeam | null;
@@ -144,6 +145,9 @@ export function OptimalTeamView({ optimalTeam, predictions, isLoading, className
           </div>
         </div>
       </div>
+
+      {/* Gameweek-by-gameweek points for the optimized XI */}
+      <OptimalXIPointsHistory />
     </div>
   );
 }
