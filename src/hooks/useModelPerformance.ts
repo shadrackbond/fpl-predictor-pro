@@ -14,6 +14,7 @@ export interface ModelPerformanceRow {
   rmse?: number | null;
   within_two_percentage?: number | null;
   calibration_bias?: number | null;
+  created_at: string;
   gameweek?: { fpl_id: number; name: string; finished: boolean } | null;
 }
 
