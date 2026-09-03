@@ -14,6 +14,7 @@ export interface ModelPerformanceRow {
   rmse?: number | null;
   within_two_percentage?: number | null;
   calibration_bias?: number | null;
+  created_at: string;
   gameweek?: { fpl_id: number; name: string; finished: boolean } | null;
 }
 
@@ -22,6 +23,7 @@ interface ScoredTeamRow {
   gameweek_id: number;
   total_predicted_points: number;
   actual_points: number | null;
+  created_at: string;
   gameweek?: { fpl_id: number; name: string } | null;
 }
 
@@ -45,7 +47,7 @@ export function useScoredOptimalTeams() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('optimal_teams')
-        .select('id, gameweek_id, total_predicted_points, actual_points, gameweek:gameweek_id(fpl_id, name)')
+        .select('id, gameweek_id, total_predicted_points, actual_points, created_at, gameweek:gameweek_id(fpl_id, name)')
         .not('actual_points', 'is', null)
         .order('gameweek_id', { ascending: false });
       if (error) throw error;

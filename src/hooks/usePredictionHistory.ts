@@ -23,6 +23,7 @@ interface OptimalTeamWithActual {
   accuracy_percentage: number | null;
   formation: string;
   team_rating: number;
+  created_at: string;
 }
 
 export function usePredictionHistory() {
@@ -46,7 +47,7 @@ export function useAllOptimalTeams() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('optimal_teams')
-        .select('id, gameweek_id, total_predicted_points, actual_points, accuracy_percentage, formation, team_rating')
+        .select('id, gameweek_id, total_predicted_points, actual_points, accuracy_percentage, formation, team_rating, created_at')
         .order('gameweek_id', { ascending: false });
       
       if (error) throw error;
