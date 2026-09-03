@@ -1,4 +1,7 @@
+import { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { getSeasonKey, getSeasonOptions } from '@/lib/season';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -10,28 +13,49 @@ export function AccuracyDashboard({ selectedGameweekId }: { selectedGameweekId: 
   const { data: history, isLoading } = useModelPerformance();
   const { data: optimalTeams } = useScoredOptimalTeams();
   const updateResults = useScoreGameweek();
+  const [season, setSeason] = useState<string | null>(null);
+
+  const seasons = useMemo(
+    () => getSeasonOptions([...(history || []), ...(optimalTeams || [])]),
+    [history, optimalTeams],
+  );
+  const activeSeason = season && seasons.includes(season) ? season : seasons[0];
+
+  const seasonHistory = useMemo(
+    () => (history || []).filter(row => getSeasonKey(row.created_at) === activeSeason),
+    [history, activeSeason],
+  );
+  const seasonTeams = useMemo(
+    () => (optimalTeams || []).filter(row => getSeasonKey(row.created_at) === activeSeason),
+    [optimalTeams, activeSeason],
+  );
 
   if (isLoading) return <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-32" />)}</div>;
 
-  const totalPredictions = history?.reduce((sum, row) => sum + (row.players_analyzed || 0), 0) || 0;
-  const totalCorrect = history?.reduce((sum, row) => sum + (row.correct_predictions || 0), 0) || 0;
+  const totalPredictions = seasonHistory.reduce((sum, row) => sum + (row.players_analyzed || 0), 0);
+  const totalCorrect = seasonHistory.reduce((sum, row) => sum + (row.correct_predictions || 0), 0);
   const weightedScore = totalPredictions
-    ? (history || []).reduce((sum, row) => sum + Number(row.accuracy_percentage || 0) * row.players_analyzed, 0) / totalPredictions
+    ? seasonHistory.reduce((sum, row) => sum + Number(row.accuracy_percentage || 0) * row.players_analyzed, 0) / totalPredictions
     : 0;
   const weightedMae = totalPredictions
-    ? (history || []).reduce((sum, row) => sum + Number(row.avg_prediction_error || 0) * row.players_analyzed, 0) / totalPredictions
+    ? seasonHistory.reduce((sum, row) => sum + Number(row.avg_prediction_error || 0) * row.players_analyzed, 0) / totalPredictions
     : 0;
-  const latestBias = history?.[0]?.calibration_bias;
-  const trend = (history || []).map(row => ({
-    gameweek: row.gameweek?.name || `GW${row.gameweek_id}`,
-    score: Number(row.accuracy_percentage || 0),
-    mae: Number(row.avg_prediction_error || 0),
-  })).reverse();
-  const teamTrend = (optimalTeams || []).filter(row => row.actual_points != null).map(row => ({
-    gameweek: row.gameweek?.name || `GW${row.gameweek_id}`,
-    predicted: Number(row.total_predicted_points),
-    actual: Number(row.actual_points),
-  })).reverse();
+  const latestBias = seasonHistory[0]?.calibration_bias;
+  const trend = [...seasonHistory]
+    .sort((a, b) => a.gameweek_id - b.gameweek_id)
+    .map(row => ({
+      gameweek: row.gameweek?.name?.replace('Gameweek ', 'GW') || `GW${row.gameweek_id}`,
+      score: Number(row.accuracy_percentage || 0),
+      mae: Number(row.avg_prediction_error || 0),
+    }));
+  const teamTrend = seasonTeams
+    .filter(row => row.actual_points != null)
+    .sort((a, b) => a.gameweek_id - b.gameweek_id)
+    .map(row => ({
+      gameweek: row.gameweek?.name?.replace('Gameweek ', 'GW') || `GW${row.gameweek_id}`,
+      predicted: Number(row.total_predicted_points),
+      actual: Number(row.actual_points),
+    }));
 
   return (
     <div className="space-y-5">
@@ -40,9 +64,15 @@ export function AccuracyDashboard({ selectedGameweekId }: { selectedGameweekId: 
           <h2 className="text-2xl font-bold tracking-tight">Model performance</h2>
           <p className="mt-1 text-sm text-muted-foreground">Score a completed gameweek, then use measured bias to calibrate future projections.</p>
         </div>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <Select value={activeSeason} onValueChange={setSeason}>
+          <SelectTrigger className="w-full sm:w-[170px]"><SelectValue placeholder="Season" /></SelectTrigger>
+          <SelectContent>{seasons.map(s => <SelectItem key={s} value={s}>{`${s} season`}</SelectItem>)}</SelectContent>
+        </Select>
         <Button variant="outline" className="gap-2" disabled={!selectedGameweekId || updateResults.isPending} onClick={() => selectedGameweekId && updateResults.mutate(selectedGameweekId)}>
           <RefreshCw className={updateResults.isPending ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} /> Score selected GW
         </Button>
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -75,13 +105,13 @@ export function AccuracyDashboard({ selectedGameweekId }: { selectedGameweekId: 
         </ChartCard>
       </div>
 
-      {history?.length ? (
+      {seasonHistory.length ? (
         <Card className="overflow-hidden border-border/60 shadow-sm">
           <CardHeader><CardTitle>Gameweek scoring log</CardTitle></CardHeader>
           <CardContent className="overflow-x-auto p-0">
             <table className="w-full min-w-[720px] text-sm">
               <thead className="bg-muted/40 text-xs text-muted-foreground"><tr><th className="px-5 py-3 text-left">Gameweek</th><th className="px-5 py-3 text-right">Score</th><th className="px-5 py-3 text-right">Within ±2</th><th className="px-5 py-3 text-right">MAE</th><th className="px-5 py-3 text-right">RMSE</th><th className="px-5 py-3 text-right">Bias</th></tr></thead>
-              <tbody>{history.map(row => <tr key={row.id} className="border-t border-border/50"><td className="px-5 py-3 font-semibold">{row.gameweek?.name || `GW ${row.gameweek_id}`}</td><td className="px-5 py-3 text-right"><Badge variant="outline">{Number(row.accuracy_percentage || 0).toFixed(1)}%</Badge></td><td className="px-5 py-3 text-right font-mono">{Number(row.within_two_percentage ?? (row.players_analyzed ? row.correct_predictions / row.players_analyzed * 100 : 0)).toFixed(1)}%</td><td className="px-5 py-3 text-right font-mono">{Number(row.avg_prediction_error || 0).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.rmse == null ? '—' : Number(row.rmse).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.calibration_bias == null ? '—' : `${row.calibration_bias > 0 ? '+' : ''}${Number(row.calibration_bias).toFixed(2)}`}</td></tr>)}</tbody>
+              <tbody>{[...seasonHistory].sort((a, b) => b.gameweek_id - a.gameweek_id).map(row => <tr key={row.id} className="border-t border-border/50"><td className="px-5 py-3 font-semibold">{row.gameweek?.name || `GW ${row.gameweek_id}`}</td><td className="px-5 py-3 text-right"><Badge variant="outline">{Number(row.accuracy_percentage || 0).toFixed(1)}%</Badge></td><td className="px-5 py-3 text-right font-mono">{Number(row.within_two_percentage ?? (row.players_analyzed ? row.correct_predictions / row.players_analyzed * 100 : 0)).toFixed(1)}%</td><td className="px-5 py-3 text-right font-mono">{Number(row.avg_prediction_error || 0).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.rmse == null ? '—' : Number(row.rmse).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.calibration_bias == null ? '—' : `${row.calibration_bias > 0 ? '+' : ''}${Number(row.calibration_bias).toFixed(2)}`}</td></tr>)}</tbody>
             </table>
           </CardContent>
         </Card>
