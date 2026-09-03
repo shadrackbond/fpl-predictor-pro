@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Table,
@@ -7,13 +8,27 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { BarChart3, TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { useAllOptimalTeams } from '@/hooks/usePredictionHistory';
+import { getSeasonKey, getSeasonOptions } from '@/lib/season';
 
 export function OptimalXIPointsHistory() {
   const { data: optimalTeams, isLoading } = useAllOptimalTeams();
+  const [season, setSeason] = useState<string | null>(null);
+
+  const seasons = useMemo(() => getSeasonOptions(optimalTeams || []), [optimalTeams]);
+  const activeSeason = season && seasons.includes(season) ? season : seasons[0];
+
+  const rows = useMemo(
+    () =>
+      (optimalTeams || [])
+        .filter(r => getSeasonKey(r.created_at) === activeSeason)
+        .sort((a, b) => b.gameweek_id - a.gameweek_id),
+    [optimalTeams, activeSeason],
+  );
 
   if (isLoading) {
     return <Skeleton className="h-64 rounded-xl" />;
@@ -23,7 +38,6 @@ export function OptimalXIPointsHistory() {
     return null;
   }
 
-  const rows = [...optimalTeams].sort((a, b) => b.gameweek_id - a.gameweek_id);
   const scored = rows.filter(r => r.actual_points !== null);
 
   const totalPredicted = rows.reduce((sum, r) => sum + (r.total_predicted_points || 0), 0);
@@ -60,14 +74,26 @@ export function OptimalXIPointsHistory() {
 
   return (
     <Card className="glass border-border">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <BarChart3 className="w-5 h-5 text-primary" />
-          Optimized XI Points by Gameweek
-        </CardTitle>
-        <CardDescription>
-          Predicted vs actual points scored by the optimized starting XI in each gameweek
-        </CardDescription>
+      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <BarChart3 className="w-5 h-5 text-primary" />
+            Optimized XI Points by Gameweek
+          </CardTitle>
+          <CardDescription>
+            Predicted vs actual points scored by the optimized starting XI in each gameweek
+          </CardDescription>
+        </div>
+        <Select value={activeSeason} onValueChange={setSeason}>
+          <SelectTrigger className="w-full sm:w-[170px] bg-card border-border">
+            <SelectValue placeholder="Season" />
+          </SelectTrigger>
+          <SelectContent className="bg-card border-border">
+            {seasons.map(s => (
+              <SelectItem key={s} value={s}>{`${s} season`}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -102,24 +128,32 @@ export function OptimalXIPointsHistory() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map(row => (
-                <TableRow key={row.id}>
-                  <TableCell className="font-semibold">GW{row.gameweek_id}</TableCell>
-                  <TableCell className="text-muted-foreground">{row.formation}</TableCell>
-                  <TableCell className="text-right text-primary font-medium">
-                    {row.total_predicted_points?.toFixed(1) ?? '—'}
-                  </TableCell>
-                  <TableCell className="text-right font-semibold">
-                    {row.actual_points !== null ? row.actual_points.toFixed(0) : '—'}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {diffBadge(row.actual_points, row.total_predicted_points)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {row.accuracy_percentage !== null ? `${row.accuracy_percentage.toFixed(1)}%` : '—'}
+              {rows.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-center text-sm text-muted-foreground">
+                    No optimized XI data for this season yet.
                   </TableCell>
                 </TableRow>
-              ))}
+              ) : (
+                rows.map(row => (
+                  <TableRow key={row.id}>
+                    <TableCell className="font-semibold">GW{row.gameweek_id}</TableCell>
+                    <TableCell className="text-muted-foreground">{row.formation}</TableCell>
+                    <TableCell className="text-right text-primary font-medium">
+                      {row.total_predicted_points?.toFixed(1) ?? '—'}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold">
+                      {row.actual_points !== null ? row.actual_points.toFixed(0) : '—'}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {diffBadge(row.actual_points, row.total_predicted_points)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {row.accuracy_percentage !== null ? `${row.accuracy_percentage.toFixed(1)}%` : '—'}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
             </TableBody>
           </Table>
         </div>
