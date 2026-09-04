@@ -631,8 +631,12 @@ export type Database = {
           calibration_bias: number | null
           correct_predictions: number | null
           created_at: string | null
+          evaluation_method: string | null
           gameweek_id: number | null
           id: number
+          interval_coverage_percentage: number | null
+          median_absolute_error: number | null
+          model_version: string | null
           players_analyzed: number | null
           rmse: number | null
           total_actual_points: number | null
@@ -646,8 +650,12 @@ export type Database = {
           calibration_bias?: number | null
           correct_predictions?: number | null
           created_at?: string | null
+          evaluation_method?: string | null
           gameweek_id?: number | null
           id?: number
+          interval_coverage_percentage?: number | null
+          median_absolute_error?: number | null
+          model_version?: string | null
           players_analyzed?: number | null
           rmse?: number | null
           total_actual_points?: number | null
@@ -661,8 +669,12 @@ export type Database = {
           calibration_bias?: number | null
           correct_predictions?: number | null
           created_at?: string | null
+          evaluation_method?: string | null
           gameweek_id?: number | null
           id?: number
+          interval_coverage_percentage?: number | null
+          median_absolute_error?: number | null
+          model_version?: string | null
           players_analyzed?: number | null
           rmse?: number | null
           total_actual_points?: number | null

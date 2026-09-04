@@ -5,7 +5,7 @@ import { getSeasonKey, getSeasonOptions } from '@/lib/season';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { BarChart3, CheckCircle2, RefreshCw, Scale, Target, TrendingUp, Trophy } from 'lucide-react';
+import { BarChart3, CheckCircle2, RefreshCw, Scale, ShieldCheck, Target, TrendingUp, Trophy } from 'lucide-react';
 import { useModelPerformance, useScoreGameweek, useScoredOptimalTeams } from '@/hooks/useModelPerformance';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
@@ -41,6 +41,7 @@ export function AccuracyDashboard({ selectedGameweekId }: { selectedGameweekId: 
     ? seasonHistory.reduce((sum, row) => sum + Number(row.avg_prediction_error || 0) * row.players_analyzed, 0) / totalPredictions
     : 0;
   const latestBias = seasonHistory[0]?.calibration_bias;
+  const latestCoverage = seasonHistory[0]?.interval_coverage_percentage;
   const trend = [...seasonHistory]
     .sort((a, b) => a.gameweek_id - b.gameweek_id)
     .map(row => ({
@@ -62,7 +63,7 @@ export function AccuracyDashboard({ selectedGameweekId }: { selectedGameweekId: 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-2xl font-bold tracking-tight">Model performance</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Score a completed gameweek, then use measured bias to calibrate future projections.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Score completed gameweeks to recalibrate Adaptive Ensemble v3 using a time-weighted active-player evaluation pool.</p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <Select value={activeSeason} onValueChange={setSeason}>
@@ -75,10 +76,11 @@ export function AccuracyDashboard({ selectedGameweekId }: { selectedGameweekId: 
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Metric icon={Target} label="Model score" value={`${weightedScore.toFixed(1)}%`} detail="Symmetric player-level score" />
         <Metric icon={CheckCircle2} label="Within ±2 points" value={totalPredictions ? `${(totalCorrect / totalPredictions * 100).toFixed(1)}%` : '0%'} detail={`${totalCorrect} of ${totalPredictions} projections`} />
         <Metric icon={Scale} label="Mean absolute error" value={weightedMae.toFixed(2)} detail="Average points missed; lower is better" />
+        <Metric icon={ShieldCheck} label="Range coverage" value={latestCoverage == null ? '—' : `${Number(latestCoverage).toFixed(1)}%`} detail="Actual result inside forecast range" />
         <Metric icon={BarChart3} label="Latest bias" value={latestBias == null ? '—' : `${latestBias > 0 ? '+' : ''}${Number(latestBias).toFixed(2)}`} detail="Actual minus predicted" />
       </div>
 
@@ -109,9 +111,9 @@ export function AccuracyDashboard({ selectedGameweekId }: { selectedGameweekId: 
         <Card className="overflow-hidden border-border/60 shadow-sm">
           <CardHeader><CardTitle>Gameweek scoring log</CardTitle></CardHeader>
           <CardContent className="overflow-x-auto p-0">
-            <table className="w-full min-w-[720px] text-sm">
-              <thead className="bg-muted/40 text-xs text-muted-foreground"><tr><th className="px-5 py-3 text-left">Gameweek</th><th className="px-5 py-3 text-right">Score</th><th className="px-5 py-3 text-right">Within ±2</th><th className="px-5 py-3 text-right">MAE</th><th className="px-5 py-3 text-right">RMSE</th><th className="px-5 py-3 text-right">Bias</th></tr></thead>
-              <tbody>{[...seasonHistory].sort((a, b) => b.gameweek_id - a.gameweek_id).map(row => <tr key={row.id} className="border-t border-border/50"><td className="px-5 py-3 font-semibold">{row.gameweek?.name || `GW ${row.gameweek_id}`}</td><td className="px-5 py-3 text-right"><Badge variant="outline">{Number(row.accuracy_percentage || 0).toFixed(1)}%</Badge></td><td className="px-5 py-3 text-right font-mono">{Number(row.within_two_percentage ?? (row.players_analyzed ? row.correct_predictions / row.players_analyzed * 100 : 0)).toFixed(1)}%</td><td className="px-5 py-3 text-right font-mono">{Number(row.avg_prediction_error || 0).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.rmse == null ? '—' : Number(row.rmse).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.calibration_bias == null ? '—' : `${row.calibration_bias > 0 ? '+' : ''}${Number(row.calibration_bias).toFixed(2)}`}</td></tr>)}</tbody>
+            <table className="w-full min-w-[980px] text-sm">
+              <thead className="bg-muted/40 text-xs text-muted-foreground"><tr><th className="px-5 py-3 text-left">Gameweek</th><th className="px-5 py-3 text-left">Model</th><th className="px-5 py-3 text-right">Players</th><th className="px-5 py-3 text-right">Score</th><th className="px-5 py-3 text-right">Within ±2</th><th className="px-5 py-3 text-right">Coverage</th><th className="px-5 py-3 text-right">MAE</th><th className="px-5 py-3 text-right">Median AE</th><th className="px-5 py-3 text-right">RMSE</th><th className="px-5 py-3 text-right">Bias</th></tr></thead>
+              <tbody>{[...seasonHistory].sort((a, b) => b.gameweek_id - a.gameweek_id).map(row => <tr key={row.id} className="border-t border-border/50"><td className="px-5 py-3 font-semibold">{row.gameweek?.name || `GW ${row.gameweek_id}`}</td><td className="px-5 py-3"><Badge variant="secondary">{row.model_version || 'legacy'}</Badge></td><td className="px-5 py-3 text-right font-mono">{row.players_analyzed}</td><td className="px-5 py-3 text-right"><Badge variant="outline">{Number(row.accuracy_percentage || 0).toFixed(1)}%</Badge></td><td className="px-5 py-3 text-right font-mono">{Number(row.within_two_percentage ?? (row.players_analyzed ? row.correct_predictions / row.players_analyzed * 100 : 0)).toFixed(1)}%</td><td className="px-5 py-3 text-right font-mono">{row.interval_coverage_percentage == null ? '—' : `${Number(row.interval_coverage_percentage).toFixed(1)}%`}</td><td className="px-5 py-3 text-right font-mono">{Number(row.avg_prediction_error || 0).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.median_absolute_error == null ? '—' : Number(row.median_absolute_error).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.rmse == null ? '—' : Number(row.rmse).toFixed(2)}</td><td className="px-5 py-3 text-right font-mono">{row.calibration_bias == null ? '—' : `${row.calibration_bias > 0 ? '+' : ''}${Number(row.calibration_bias).toFixed(2)}`}</td></tr>)}</tbody>
             </table>
           </CardContent>
         </Card>

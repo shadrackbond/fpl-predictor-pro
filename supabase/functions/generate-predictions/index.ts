@@ -3,11 +3,15 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { z } from 'https://deno.land/x/zod@v3.22.4/mod.ts';
 import {
+  DEFAULT_ENSEMBLE_WEIGHTS,
   MODEL_VERSION,
+  fitAdaptiveWeights,
   projectPlayer,
   selectOptimizedSquad,
   selectStartingXI,
+  summarizeCalibration,
   type CalibrationStats,
+  type HistoricalProjectionObservation,
   type PlayerProjection,
   type ProjectionFixture,
   type ProjectionPlayer,
@@ -224,31 +228,63 @@ function createFixtureMap(fixtures: any[]): Map<number, ProjectionFixture[]> {
 }
 
 async function loadCalibration(supabase: any, gameweekId: number): Promise<Map<string, CalibrationStats>> {
+  const now = new Date();
+  const seasonStartYear = now.getUTCMonth() < 6 ? now.getUTCFullYear() - 1 : now.getUTCFullYear();
+  const seasonStart = new Date(Date.UTC(seasonStartYear, 6, 1)).toISOString();
   const { data, error } = await supabase
     .from('player_predictions')
-    .select('predicted_points, actual_points, player:player_id(position)')
+    .select('gameweek_id, predicted_points, actual_points, expected_minutes, prediction_factors, player:player_id(position)')
     .lt('gameweek_id', gameweekId)
+    .gte('created_at', seasonStart)
     .not('actual_points', 'is', null)
+    .eq('model_version', MODEL_VERSION)
     .order('gameweek_id', { ascending: false })
-    .limit(1000);
+    .limit(2000);
 
   if (error || !data?.length) return new Map();
-  const buckets = new Map<string, Array<{ predicted: number; actual: number }>>();
+  const gameweekOrder = [...new Set(data.map((row: any) => Number(row.gameweek_id)))]
+    .filter(Number.isFinite)
+    .sort((a, b) => b - a);
+  const gameweekAge = new Map(gameweekOrder.map((id, index) => [id, index]));
+  const buckets = new Map<string, HistoricalProjectionObservation[]>();
+
   for (const row of data) {
+    const actual = Number(row.actual_points);
+    const expectedMinutes = Number(row.expected_minutes || 0);
+    // Non-playing squad members otherwise dominate MAE with easy zero predictions.
+    if (expectedMinutes < 15 && actual === 0) continue;
+
     const position = Array.isArray(row.player) ? row.player[0]?.position : row.player?.position;
-    const observation = { predicted: Number(row.predicted_points), actual: Number(row.actual_points) };
+    const factors = row.prediction_factors && typeof row.prediction_factors === 'object' ? row.prediction_factors : null;
+    const hasFactors = factors && ['appearance', 'attacking', 'cleanSheet', 'saves', 'bonus', 'recentForm', 'seasonRate', 'officialEstimate']
+      .every(key => Number.isFinite(Number(factors[key])));
+    const age = gameweekAge.get(Number(row.gameweek_id)) || 0;
+    const recencyWeight = 0.5 ** (age / 6);
+    const minutesWeight = Math.max(0.25, Math.min(1, expectedMinutes / 90));
+    const observation: HistoricalProjectionObservation = {
+      component: hasFactors
+        ? Number(factors.appearance) + Number(factors.attacking) + Number(factors.cleanSheet) + Number(factors.saves) + Number(factors.bonus)
+        : Number.NaN,
+      recentForm: hasFactors ? Number(factors.recentForm) : Number.NaN,
+      seasonRate: hasFactors ? Number(factors.seasonRate) : Number.NaN,
+      officialEstimate: hasFactors ? Number(factors.officialEstimate) : Number.NaN,
+      actual,
+      previousPrediction: Number(row.predicted_points),
+      weight: recencyWeight * minutesWeight,
+    };
     buckets.set(position || 'ALL', [...(buckets.get(position || 'ALL') || []), observation]);
     buckets.set('ALL', [...(buckets.get('ALL') || []), observation]);
   }
 
   const result = new Map<string, CalibrationStats>();
+  const allObservations = buckets.get('ALL') || [];
+  const globalWeights = fitAdaptiveWeights(allObservations, DEFAULT_ENSEMBLE_WEIGHTS);
+  result.set('ALL', summarizeCalibration(allObservations, globalWeights));
+
   for (const [key, rows] of buckets) {
-    const errors = rows.map(row => row.actual - row.predicted);
-    result.set(key, {
-      bias: errors.reduce((sum, errorValue) => sum + errorValue, 0) / errors.length,
-      mae: errors.reduce((sum, errorValue) => sum + Math.abs(errorValue), 0) / errors.length,
-      samples: errors.length,
-    });
+    if (key === 'ALL') continue;
+    const positionWeights = fitAdaptiveWeights(rows, globalWeights);
+    result.set(key, summarizeCalibration(rows, positionWeights));
   }
   return result;
 }

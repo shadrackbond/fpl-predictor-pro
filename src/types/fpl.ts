@@ -82,6 +82,19 @@ export interface PredictionFactors {
   calibration?: number;
   availability?: number;
   fixtureCount?: number;
+  sampleReliability?: number;
+  ensembleWeights?: {
+    component: number;
+    recentForm: number;
+    seasonRate: number;
+    officialEstimate: number;
+  };
+  rates?: {
+    expectedGoals90: number;
+    expectedAssists90: number;
+    points90: number;
+    ict90: number;
+  };
   fixtures?: Array<{ opponent: string; difficulty: number; venue: 'H' | 'A' }>;
   flags?: string[];
 }

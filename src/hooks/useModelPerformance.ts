@@ -12,8 +12,12 @@ export interface ModelPerformanceRow {
   correct_predictions: number;
   avg_prediction_error: number | null;
   rmse?: number | null;
+  median_absolute_error?: number | null;
   within_two_percentage?: number | null;
+  interval_coverage_percentage?: number | null;
   calibration_bias?: number | null;
+  model_version?: string | null;
+  evaluation_method?: string | null;
   created_at: string;
   gameweek?: { fpl_id: number; name: string; finished: boolean } | null;
 }

@@ -107,8 +107,8 @@ export function PredictionsTable({ predictions, isLoading, className }: Predicti
     (b.predicted_points * confidenceFor(b)) - (a.predicted_points * confidenceFor(a)))[0];
   const highestUpside = [...predictions].sort((a, b) => ceilingFor(b) - ceilingFor(a))[0];
   const bestValue = [...actionable].filter(row => row.player?.price >= 4).sort((a, b) => valueFor(b) - valueFor(a))[0];
-  const v2Coverage = predictions.length
-    ? Math.round(predictions.filter(row => row.model_version?.startsWith('ensemble-v2')).length / predictions.length * 100)
+  const currentModelCoverage = predictions.length
+    ? Math.round(predictions.filter(row => row.model_version?.startsWith('adaptive-ensemble-v3')).length / predictions.length * 100)
     : 0;
 
   const exportCsv = () => {
@@ -156,7 +156,7 @@ export function PredictionsTable({ predictions, isLoading, className }: Predicti
         <InsightCard icon={Target} label="Safest captain" value={safestCaptain?.player.web_name || '—'} detail={safestCaptain ? `${safestCaptain.predicted_points.toFixed(1)} xPts · ${confidenceFor(safestCaptain)}% confidence` : 'No stable starter found'} />
         <InsightCard icon={Sparkles} label="Highest upside" value={highestUpside?.player.web_name || '—'} detail={highestUpside ? `${ceilingFor(highestUpside).toFixed(1)} point ceiling` : 'Generate projections'} />
         <InsightCard icon={TrendingUp} label="Best value" value={bestValue?.player.web_name || '—'} detail={bestValue ? `${valueFor(bestValue).toFixed(2)} xPts per £m` : 'No candidate found'} />
-        <InsightCard icon={ShieldCheck} label="Model coverage" value={`${v2Coverage}%`} detail={v2Coverage === 100 ? 'All rows use Ensemble v2' : 'Refresh to upgrade legacy rows'} />
+        <InsightCard icon={ShieldCheck} label="Model coverage" value={`${currentModelCoverage}%`} detail={currentModelCoverage === 100 ? 'All rows use Adaptive Ensemble v3' : 'Recalculate to upgrade older rows'} />
       </div>
 
       <Card className="border-border/60 bg-card shadow-sm">
@@ -271,6 +271,11 @@ export function PredictionsTable({ predictions, isLoading, className }: Predicti
                                 <Factor label="Season rate" value={factors?.seasonRate} />
                                 <Factor label="Calibration" value={factors?.calibration} signed />
                               </div>
+                              {factors?.ensembleWeights && (
+                                <p className="mt-3 text-xs text-muted-foreground">
+                                  Adaptive blend: component {(factors.ensembleWeights.component * 100).toFixed(0)}% · form {(factors.ensembleWeights.recentForm * 100).toFixed(0)}% · season {(factors.ensembleWeights.seasonRate * 100).toFixed(0)}% · FPL estimate {(factors.ensembleWeights.officialEstimate * 100).toFixed(0)}%
+                                </p>
+                              )}
                               <p className="mt-4 text-xs text-muted-foreground">Model {row.model_version || 'legacy'} · values are expected points, not guarantees.</p>
                             </div>
                           </div>
