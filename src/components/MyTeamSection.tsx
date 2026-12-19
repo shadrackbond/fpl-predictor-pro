@@ -4,7 +4,8 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useUserTeam, useAnalyzeUserTeam, useDeleteUserTeam } from '@/hooks/useUserTeam';
+import { useUserTeam, useAnalyzeUserTeam, useDeleteUserTeam, useTeamAnalysis } from '@/hooks/useUserTeam';
+import { matchesTeamAnalysis } from '@/lib/team-analysis';
 import { useOptimalTeam, useGameweeks } from '@/hooks/useFPLData';
 import { TransferSuggestions } from './TransferSuggestions';
 import { ChipAnalysis } from './ChipAnalysis';
@@ -44,34 +45,12 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
   const analyzeTeam = useAnalyzeUserTeam();
   const deleteTeam = useDeleteUserTeam();
 
-  const [persistedAnalysis, setPersistedAnalysis] = useState<AnyAnalysis | null>(null);
-
-  const analysisCacheKey =
-    userTeam?.user_id && userTeam?.fpl_team_id && gameweekId
-      ? `myteam-analysis:${userTeam.user_id}:${userTeam.fpl_team_id}:${gameweekId}`
-      : null;
-
+  const teamAnalysis = useTeamAnalysis(userTeam?.user_id ?? null, userTeam?.fpl_team_id ?? null, gameweekId);
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!analysisCacheKey) return;
-    try {
-      const raw = localStorage.getItem(analysisCacheKey);
-      if (raw) setPersistedAnalysis(JSON.parse(raw));
-    } catch {
-      // ignore cache parse errors
-    }
-  }, [analysisCacheKey]);
-
-  useEffect(() => {
-    if (!analysisCacheKey) return;
-    if (!analyzeTeam.data) return;
-
-    setPersistedAnalysis(analyzeTeam.data as AnyAnalysis);
-    try {
-      localStorage.setItem(analysisCacheKey, JSON.stringify(analyzeTeam.data));
-    } catch {
-      // ignore quota errors
-    }
-  }, [analysisCacheKey, analyzeTeam.data]);
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const handleImportTeam = () => {
     const teamId = parseInt(fplId.trim());
@@ -83,7 +62,7 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
 
   const handleRefreshAnalysis = () => {
     if (userTeam?.fpl_team_id) {
-      analyzeTeam.mutate({ fpl_team_id: userTeam.fpl_team_id, gameweek_id: gameweekId });
+      void teamAnalysis.refetch();
     }
   };
 
@@ -93,9 +72,10 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
     }
   };
 
-  const isAnalyzing = analyzeTeam.isPending || deleteTeam.isPending;
-
-  const analysisData: AnyAnalysis | null = (analyzeTeam.data as AnyAnalysis) ?? persistedAnalysis;
+  const isAnalyzing = analyzeTeam.isPending || deleteTeam.isPending || teamAnalysis.isFetching;
+  // Never show a previous team's/GW's mutation result or unversioned localStorage cache.
+  const analysisData: AnyAnalysis | null = userTeam && matchesTeamAnalysis(teamAnalysis.data, userTeam.fpl_team_id, gameweekId, now)
+    ? teamAnalysis.data : null;
   const hasAnalysis = !!analysisData;
 
   const teamComparison = useMemo(() => {
@@ -224,7 +204,7 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
                 Bank <strong>£{(userTeam.bank || 0).toFixed(1)}m</strong>
               </Badge>
               <Badge variant="outline" className="border-primary px-2 py-1 font-mono text-[9px] text-primary">
-                {userTeam.free_transfers || 1} FT
+                {userTeam.free_transfers ?? 'Unknown'} FT
               </Badge>
             </div>
           </div>
@@ -250,6 +230,15 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
       </div>
 
       {/* Loading state */}
+      {teamAnalysis.isError && (
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm">
+          Analysis could not be refreshed. {teamAnalysis.error instanceof Error ? teamAnalysis.error.message : 'Please try again.'}
+          <Button variant="outline" size="sm" className="ml-3" onClick={handleRefreshAnalysis}>Retry analysis</Button>
+        </div>
+      )}
+      {!hasAnalysis && !isAnalyzing && !teamAnalysis.isError && userTeam && (
+        <p className="rounded-lg border border-border p-4 text-sm text-muted-foreground">Fresh analysis is required for this team and gameweek. Select Refresh analysis.</p>
+      )}
       {isAnalyzing && !hasAnalysis && (
         <div className="space-y-6">
           <Skeleton className="h-32 w-full" />
@@ -300,7 +289,8 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
 
             <ChipAnalysis
               chips={analysisData.chip_analysis || []}
-              chipsAvailable={userTeam.chips_available as string[] || []}
+              metadata={analysisData.chip_analysis_meta}
+              isStale={teamAnalysis.isError}
               isLoading={isAnalyzing}
             />
 
