@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { format, formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -32,6 +32,7 @@ import {
   CheckCircle2,
   Clock3,
   Database,
+  MessageCircle,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -56,7 +57,7 @@ const MiniLeagueRivals = lazy(() => import('@/components/MiniLeagueRivals').then
 const TopPlayersByPosition = lazy(() => import('@/components/TopPlayersByPosition').then(module => ({ default: module.TopPlayersByPosition })));
 
 const validViews = new Set<WorkspaceView>([
-  'myteam', 'team', 'captain', 'players', 'differentials', 'topplayers',
+  'assistant', 'myteam', 'team', 'captain', 'players', 'differentials', 'topplayers',
   'fixtures', 'fdr', 'injuries', 'prices', 'results', 'accuracy', 'news', 'rivals',
 ]);
 
@@ -65,6 +66,9 @@ const Index = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryView = searchParams.get('view') as WorkspaceView | null;
   const activeView: WorkspaceView = queryView && validViews.has(queryView) ? queryView : 'myteam';
+  const isAssistantView = activeView === 'assistant';
+  const assistantParams = new URLSearchParams(searchParams);
+  assistantParams.set('view', 'assistant');
 
   const { data: gameweeks, isLoading: loadingGameweeks } = useGameweeks();
   const { data: predictions, isLoading: loadingPredictions } = usePredictions(selectedGameweekId);
@@ -162,7 +166,9 @@ const Index = () => {
                 <Badge variant="outline" className="edge-overline gap-1.5 border-white/30 bg-white/5 text-foreground"><Clock3 className="h-3 w-3" /> {deadlineLabel}</Badge>
               </div>
               <h1 className="edge-hero-title">{currentItem.label}</h1>
-              <p className="edge-hero-copy">{currentItem.description}. Explainable projections built for real gameweek decisions — your squad, laid out the way it lines up on Saturday.</p>
+              <p className="edge-hero-copy">{isAssistantView
+                ? 'Your dedicated FPL conversation. Ask about captaincy, transfers and chip strategy with your current team and selected gameweek in context.'
+                : `${currentItem.description}. Explainable projections built for real gameweek decisions — your squad, laid out the way it lines up on Saturday.`}</p>
             </div>
 
             <div className="flex shrink-0 flex-wrap gap-2 pt-0.5">
@@ -196,20 +202,29 @@ const Index = () => {
         </section>
 
         <section className="edge-frame edge-main">
-          {gameweeks?.length ? (
-            <>
-              <div className="edge-metrics">
-                <Metric icon={Trophy} label="Projected XI" value={optimalTeam ? `${Number(optimalTeam.total_predicted_points).toFixed(1)} pts` : '—'} detail={optimalTeam ? `${optimalTeam.formation} · captain included` : 'Generate this gameweek'} />
-                <Metric icon={Target} label="Team rating" value={optimalTeam ? `${optimalTeam.team_rating}/100` : '—'} detail="Budget and confidence adjusted" />
-                <Metric icon={BarChart3} label="Last model score" value={lastScored?.accuracy_percentage != null ? `${Number(lastScored.accuracy_percentage).toFixed(1)}%` : '—'} detail={lastScored?.avg_prediction_error != null ? `${Number(lastScored.avg_prediction_error).toFixed(2)} MAE` : 'Score after a completed GW'} />
-                <Metric icon={latestSync ? CheckCircle2 : Activity} label="Data freshness" value={latestSync ? formatTimeSince(latestSync) : 'Not synced'} detail={predictionStatus?.completed_at ? `Model ${formatTimeSince(predictionStatus.completed_at)}` : 'Sync before the deadline'} />
+          {!isAssistantView && !!gameweeks?.length && (
+            <div className="edge-metrics">
+              <Metric icon={Trophy} label="Projected XI" value={optimalTeam ? `${Number(optimalTeam.total_predicted_points).toFixed(1)} pts` : '—'} detail={optimalTeam ? `${optimalTeam.formation} · captain included` : 'Generate this gameweek'} />
+              <Metric icon={Target} label="Team rating" value={optimalTeam ? `${optimalTeam.team_rating}/100` : '—'} detail="Budget and confidence adjusted" />
+              <Metric icon={BarChart3} label="Last model score" value={lastScored?.accuracy_percentage != null ? `${Number(lastScored.accuracy_percentage).toFixed(1)}%` : '—'} detail={lastScored?.avg_prediction_error != null ? `${Number(lastScored.avg_prediction_error).toFixed(2)} MAE` : 'Score after a completed GW'} />
+              <Metric icon={latestSync ? CheckCircle2 : Activity} label="Data freshness" value={latestSync ? formatTimeSince(latestSync) : 'Not synced'} detail={predictionStatus?.completed_at ? `Model ${formatTimeSince(predictionStatus.completed_at)}` : 'Sync before the deadline'} />
+            </div>
+          )}
+          <div className="edge-workspace">
+            <WorkspaceNavigation active={activeView} onChange={changeView} />
+            <section className="edge-content">
+              {/* Keep the conversation mounted when navigating to another workspace. */}
+              <div hidden={!isAssistantView}>
+                <AIAssistant
+                  teamData={userTeam || null}
+                  gameweekId={selectedGameweekId}
+                  predictions={assistantPredictions}
+                  isActive={isAssistantView}
+                />
               </div>
-
-              <div className="edge-workspace">
-                <WorkspaceNavigation active={activeView} onChange={changeView} />
-                <section className="edge-content">
-                  <Suspense fallback={<WorkspaceSkeleton />}>
-                    {renderWorkspace({
+              {!isAssistantView && (gameweeks?.length ? (
+                <Suspense fallback={<WorkspaceSkeleton />}>
+                  {renderWorkspace({
                     view: activeView,
                     selectedGameweekId: selectedGameweekId!,
                     gameweeks,
@@ -219,16 +234,15 @@ const Index = () => {
                     loadingPredictions,
                     loadingTeam,
                     onGenerate: () => calculate(false),
-                    })}
-                  </Suspense>
-                </section>
-              </div>
-            </>
-          ) : loadingGameweeks ? (
-            <div className="space-y-5"><Skeleton className="h-28 w-full" /><Skeleton className="h-[500px] w-full" /></div>
-          ) : (
-            <EmptyData onSync={() => fetchFPLData.mutate()} loading={fetchFPLData.isPending} />
-          )}
+                  })}
+                </Suspense>
+              ) : loadingGameweeks ? (
+                <div className="space-y-5"><Skeleton className="h-28 w-full" /><Skeleton className="h-[500px] w-full" /></div>
+              ) : (
+                <EmptyData onSync={() => fetchFPLData.mutate()} loading={fetchFPLData.isPending} />
+              ))}
+            </section>
+          </div>
         </section>
       </main>
 
@@ -239,11 +253,13 @@ const Index = () => {
         </div>
       </footer>
 
-      <AIAssistant
-        teamData={userTeam || null}
-        gameweekId={selectedGameweekId}
-        predictions={assistantPredictions}
-      />
+      {!isAssistantView && (
+        <Button asChild className="fixed bottom-4 right-4 z-[70] h-14 w-14 rounded-full shadow-lg gradient-primary sm:bottom-6 sm:right-6">
+          <Link to={{ search: `?${assistantParams.toString()}` }} aria-label="Open FPL AI Assistant" title="Open FPL AI Assistant">
+            <MessageCircle className="h-6 w-6" />
+          </Link>
+        </Button>
+      )}
     </div>
   );
 };
