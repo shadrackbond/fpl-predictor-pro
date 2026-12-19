@@ -11,6 +11,7 @@ import {
   Goal,
   HeartPulse,
   LayoutDashboard,
+  MessageCircle,
   Newspaper,
   ScanSearch,
   ShieldCheck,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 
 export type WorkspaceView =
-  | 'myteam' | 'team' | 'captain'
+  | 'assistant' | 'myteam' | 'team' | 'captain'
   | 'players' | 'differentials' | 'topplayers'
   | 'fixtures' | 'fdr' | 'injuries' | 'prices'
   | 'results' | 'accuracy' | 'news' | 'rivals';
@@ -33,6 +34,12 @@ interface NavigationItem {
 }
 
 const groups: Array<{ label: string; items: NavigationItem[] }> = [
+  {
+    label: 'Assistant',
+    items: [
+      { value: 'assistant', label: 'AI Assistant', description: 'Chat about your FPL decisions', icon: MessageCircle },
+    ],
+  },
   {
     label: 'Squad',
     items: [
