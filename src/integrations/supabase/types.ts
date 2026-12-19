@@ -16,6 +16,11 @@ export type Database = {
     Tables: {
       chip_analysis: {
         Row: {
+          metadata: Json | null
+          details: Json | null
+          horizon: number | null
+          expected_gain: number | null
+          analysis_version: string | null
           analysis: string | null
           chip_name: string
           created_at: string
@@ -26,6 +31,11 @@ export type Database = {
           user_team_id: number | null
         }
         Insert: {
+          metadata?: Json | null
+          details?: Json | null
+          horizon?: number | null
+          expected_gain?: number | null
+          analysis_version?: string | null
           analysis?: string | null
           chip_name: string
           created_at?: string
@@ -36,6 +46,11 @@ export type Database = {
           user_team_id?: number | null
         }
         Update: {
+          metadata?: Json | null
+          details?: Json | null
+          horizon?: number | null
+          expected_gain?: number | null
+          analysis_version?: string | null
           analysis?: string | null
           chip_name?: string
           created_at?: string

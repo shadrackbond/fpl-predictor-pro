@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { buildChipContext } from '../_shared/chip-context.ts';
 import { z } from "https://deno.land/x/zod@v3.22.4/mod.ts";
 
 const corsHeaders = {
@@ -13,7 +14,8 @@ const requestSchema = z.object({
     required_error: 'FPL Team ID is required',
     invalid_type_error: 'FPL Team ID must be a number'
   }).int({ message: 'FPL Team ID must be an integer' }).positive({ message: 'FPL Team ID must be positive' }).max(100000000, { message: 'FPL Team ID is too large' }),
-  gameweek_id: z.number().int().positive().max(100).nullable().optional()
+  gameweek_id: z.number().int().positive().max(100).nullable().optional(),
+  refresh_only: z.boolean().optional().default(false),
 });
 
 serve(async (req) => {
@@ -37,11 +39,10 @@ serve(async (req) => {
       });
     }
     
-    const { fpl_team_id, gameweek_id } = parseResult.data;
+    const { fpl_team_id, gameweek_id, refresh_only } = parseResult.data;
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-    const lovableApiKey = Deno.env.get('LOVABLE_API_KEY');
 
     if (!supabaseUrl || !supabaseServiceKey) {
       console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY env vars');
@@ -183,7 +184,7 @@ serve(async (req) => {
     console.log(`Using team picks from GW ${actualPicksGw}, analyzing for GW ${fplGwId}`);
 
     // Fetch user's transfer history (best-effort)
-    let transfersData: any[] = [];
+    let transfersData: any[] | null = null;
     try {
       const transfersResponse = await fetch(
         `https://fantasy.premierleague.com/api/entry/${fpl_team_id}/transfers/`,
@@ -239,6 +240,12 @@ serve(async (req) => {
       .limit(1)
       .maybeSingle();
 
+    if (refresh_only && !existingTeam) {
+      return new Response(JSON.stringify({ error: 'This team is no longer imported. Import it again to analyze it.' }), {
+        status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     // Fetch chip history from the history endpoint
     let historyData: any = null;
     try {
@@ -266,42 +273,14 @@ serve(async (req) => {
       console.warn('Failed to fetch chip history (non-blocking):', e);
     }
 
-    // Determine chips available from history (2 of each chip per season)
-    const chipLimits: Record<string, number> = {
-      wildcard: 2,
-      freehit: 2,
-      bboost: 2,
-      '3xc': 2,
-    };
-
-    const chipNameMap: Record<string, string> = {
-      wildcard: 'wildcard',
-      freehit: 'freehit',
-      bboost: 'bboost',
-      '3xc': 'triple_captain',
-    };
-
-    const defaultChipsAvailable = Object.keys(chipLimits).map(chip => chipNameMap[chip] || chip);
-
-    let chipsAvailable: string[] = defaultChipsAvailable;
-    if (historyData) {
-      const chipsUsed = Array.isArray(historyData?.chips) ? historyData.chips : [];
-      console.log('Chips used from history:', JSON.stringify(chipsUsed));
-
-      const usedCounts = chipsUsed.reduce((acc: Record<string, number>, used: any) => {
-        const name = used?.name;
-        if (typeof name === 'string') {
-          acc[name] = (acc[name] || 0) + 1;
-        }
-        return acc;
-      }, {});
-
-      chipsAvailable = Object.keys(chipLimits)
-        .filter((chip) => (usedCounts[chip] || 0) < chipLimits[chip])
-        .map(chip => chipNameMap[chip] || chip);
-    } else if (Array.isArray(existingTeam?.chips_available)) {
-      chipsAvailable = existingTeam.chips_available as string[];
-    }
+    const chipContext = await buildChipContext({
+      supabase, headers: fplHeaders, history: historyData, transfers: transfersData,
+      entry: entryData, picks: picksData, picksEvent: actualPicksGw, targetEvent: fplGwId,
+      squadIds: ourPlayerIds, startingIds: startingOurIds, benchIds: benchOurIds,
+    });
+    const chipsAvailable = chipContext.availability
+      .filter(chip => chip.state === 'available' || chip.state === 'active')
+      .map(chip => chip.chip_name);
 
     // Save or update user team (scoped to the authenticated user)
     const userTeamData = {
@@ -311,10 +290,10 @@ serve(async (req) => {
       overall_rank: entryData.summary_overall_rank,
       overall_points: entryData.summary_overall_points,
       gameweek_points: entryData.summary_event_points,
-      free_transfers: picksData?.entry_history?.event_transfers || 1,
+      free_transfers: chipContext.free_transfers,
       bank: (picksData?.entry_history?.bank || 0) / 10,
       active_chip: picksData?.active_chip,
-      chips_available: chipsAvailable,
+      chips_available: chipContext.availability.some(chip => chip.state === 'unknown') ? null : chipsAvailable,
       player_ids: ourPlayerIds,
       captain_id: captainOurId,
       vice_captain_id: viceCaptainOurId,
@@ -365,29 +344,6 @@ serve(async (req) => {
       .eq('gameweek_id', targetGwId)
       .order('predicted_points', { ascending: false });
 
-    // Get fixtures for difficulty analysis
-    const { data: fixtures } = await supabase
-      .from('fixtures')
-      .select(`
-        *,
-        home_team:home_team_id (id, short_name),
-        away_team:away_team_id (id, short_name)
-      `)
-      .eq('gameweek_id', targetGwId);
-
-    // Create fixture difficulty map
-    const teamDifficulty = new Map<number, { opponent: string; difficulty: number }>();
-    fixtures?.forEach((f: any) => {
-      teamDifficulty.set(f.home_team_id, {
-        opponent: f.away_team?.short_name || 'TBD',
-        difficulty: f.home_team_difficulty || 3
-      });
-      teamDifficulty.set(f.away_team_id, {
-        opponent: f.home_team?.short_name || 'TBD',
-        difficulty: f.away_team_difficulty || 3
-      });
-    });
-
     // Get user's current players with predictions
     const userPlayerPreds = predictions?.filter(p =>
       ourPlayerIds.includes(p.player_id)
@@ -398,136 +354,9 @@ serve(async (req) => {
       !ourPlayerIds.includes(p.player_id)
     ) || [];
 
-    // Calculate team counts to respect max 3 per team rule
-    const teamCounts: Record<number, number> = {};
-    ourPlayers?.forEach(p => {
-      teamCounts[p.team_id] = (teamCounts[p.team_id] || 0) + 1;
-    });
-
-    // Prepare data for AI analysis
-    const userPlayersData = userPlayerPreds.map(pred => ({
-      id: pred.player_id,
-      name: pred.player?.web_name,
-      position: pred.player?.position,
-      team: pred.player?.teams?.short_name,
-      price: pred.player?.price,
-      form: pred.player?.form,
-      predicted_points: pred.predicted_points,
-      fixture_difficulty: teamDifficulty.get(pred.player?.team_id)?.difficulty || 3,
-      opponent: teamDifficulty.get(pred.player?.team_id)?.opponent || 'TBD',
-    }));
-
-    // Get top potential replacements for each position
-    const topReplacements: any[] = [];
-    const positions = ['GKP', 'DEF', 'MID', 'FWD'];
-
-    positions.forEach(pos => {
-      const posPlayers = otherPlayerPreds
-        .filter(p => p.player?.position === pos)
-        .slice(0, 10)
-        .map(pred => ({
-          id: pred.player_id,
-          name: pred.player?.web_name,
-          position: pred.player?.position,
-          team: pred.player?.teams?.short_name,
-          team_id: pred.player?.team_id,
-          price: pred.player?.price,
-          form: pred.player?.form,
-          predicted_points: pred.predicted_points,
-          fixture_difficulty: teamDifficulty.get(pred.player?.team_id)?.difficulty || 3,
-        }));
-      topReplacements.push(...posPlayers);
-    });
-
-    // Use AI to analyze transfers
-    const freeTransfers = picksData?.entry_history?.event_transfers || 1;
-    const bank = (picksData?.entry_history?.bank || 0) / 10;
-
-    // Find the best captain candidate in user's team (highest predicted points)
-    const bestCaptainCandidate = userPlayersData.reduce((best, player) =>
-      player.predicted_points > (best?.predicted_points || 0) ? player : best
-      , userPlayersData[0]);
-
-    // Find the best overall captain candidate across ALL FPL players
-    const allPlayersForTC = predictions?.map(pred => ({
-      id: pred.player_id,
-      name: pred.player?.web_name,
-      team: pred.player?.teams?.short_name,
-      predicted_points: pred.predicted_points,
-      fixture_difficulty: teamDifficulty.get(pred.player?.team_id)?.difficulty || 3,
-    })) || [];
-
-    const bestOverallTC = allPlayersForTC.reduce((best, player) =>
-      player.predicted_points > (best?.predicted_points || 0) ? player : best
-      , allPlayersForTC[0]);
-
-    const aiPrompt = `You are an FPL expert. Analyze this user's team and suggest the best transfers and optimal lineup.
-
-USER'S TEAM (15 players):
-${JSON.stringify(userPlayersData, null, 2)}
-
-TOP AVAILABLE PLAYERS:
-${JSON.stringify(topReplacements, null, 2)}
-
-FREE TRANSFERS: ${freeTransfers}
-BANK: £${bank.toFixed(1)}M
-CHIPS AVAILABLE: ${chipsAvailable.join(', ') || 'None'}
-BEST CAPTAIN CANDIDATE IN MY TEAM: ${bestCaptainCandidate?.name} (${bestCaptainCandidate?.predicted_points?.toFixed(1)} predicted points)
-BEST CAPTAIN CANDIDATE IN ALL FPL: ${bestOverallTC?.name} from ${bestOverallTC?.team} (${bestOverallTC?.predicted_points?.toFixed(1)} predicted points)
-
-Rules:
-1. Max 3 players from any single team
-2. Current team counts: ${JSON.stringify(teamCounts)}
-3. Consider fixture difficulty (1-5, lower is easier)
-4. Consider form and predicted points
-5. Starting XI must have: 1 GK, at least 3 DEF, at least 2 MID, at least 1 FWD (total 11 players)
-
-Provide analysis in this exact JSON format:
-{
-  "transfers": [
-    {
-      "player_out_id": <id>,
-      "player_out_name": "<name>",
-      "player_in_id": <id>,
-      "player_in_name": "<name>",
-      "priority": "high" | "medium" | "low",
-      "points_impact": <number>,
-      "reason": "<brief reason>"
-    }
-  ],
-  "suggested_lineup": [<array of 11 player IDs for starting XI, sorted by predicted points>],
-  "chip_analysis": [
-    {
-      "chip_name": "<wildcard|freehit|bboost|triple_captain>",
-      "success_percentage": <0-100>,
-      "recommendation": "use" | "save",
-      "analysis": "<brief analysis with specific timing advice>",
-      "best_candidate": "<player name from user's team if applicable>",
-      "candidate_predicted_points": <number if applicable>,
-      "best_overall_candidate": "<best player name in ALL of FPL for triple_captain>",
-      "best_overall_candidate_team": "<team short name>",
-      "best_overall_candidate_points": <predicted points>
-    }
-  ],
-  "team_comparison": {
-    "current_predicted_points": <number>,
-    "optimal_potential_points": <number>,
-    "performance_diff": <percentage>
-  }
-}
-
-IMPORTANT Analysis Guidelines:
-- Only suggest transfers that improve the team significantly
-- Prioritize by points_impact (difference in predicted points)
-- Mark as "high" priority if impact > 3 points, "medium" if 1-3, "low" if < 1
-- For Triple Captain: Include BOTH best_candidate (from user's team) AND best_overall_candidate (from all FPL players). This helps users know if they should transfer in the best TC option.
-- For Bench Boost: consider when ALL bench players have good fixtures
-- For Wildcard: recommend when team needs 4+ changes
-- For Free Hit: recommend during blank/double gameweeks
-- suggested_lineup should be the 11 players (by ID) who will score the most points this gameweek`;
-
-    // Use rule-based analysis (no AI call) to optimize costs
-    let aiResult: any = generateFallbackAnalysis(userPlayerPreds, otherPlayerPreds, freeTransfers, chipsAvailable);
+    // Transfer/lineup rules are separate from the versioned chip decision engine.
+    let aiResult: any = generateTeamAnalysis(userPlayerPreds, otherPlayerPreds);
+    aiResult.chip_analysis = chipContext.chips;
 
     // Normalize team comparison so numbers are stable and match the Optimal Team page
     const predictedByPlayerId = new Map<number, number>();
@@ -590,28 +419,24 @@ IMPORTANT Analysis Guidelines:
         .insert(suggestionsToInsert);
     }
 
-    // Save chip analysis
-    if (aiResult?.chip_analysis?.length > 0) {
-      // Clear old analysis
-      await supabase
-        .from('chip_analysis')
-        .delete()
-        .eq('user_team_id', savedTeam.id);
-
-      // Insert new analysis
-      const chipAnalysisToInsert = aiResult.chip_analysis.map((c: any) => ({
+    // Preserve independent gameweeks and full candidate/explanation detail; concurrent refreshes upsert.
+    const { error: chipSaveError } = await supabase.from('chip_analysis').upsert(
+      chipContext.chips.map(chip => ({
         user_team_id: savedTeam.id,
         gameweek_id: targetGwId,
-        chip_name: c.chip_name,
-        success_percentage: c.success_percentage,
-        recommendation: c.recommendation,
-        analysis: c.analysis,
-      }));
-
-      await supabase
-        .from('chip_analysis')
-        .insert(chipAnalysisToInsert);
-    }
+        chip_name: chip.chip_name,
+        success_percentage: null,
+        recommendation: chip.recommendation,
+        analysis: chip.analysis,
+        expected_gain: chip.expected_gain,
+        horizon: chip.horizon,
+        analysis_version: chipContext.meta.version,
+        details: chip,
+        metadata: chipContext.meta,
+      })),
+      { onConflict: 'user_team_id,gameweek_id,chip_name' },
+    );
+    if (chipSaveError) throw chipSaveError;
 
     // Get predictions for user's players to include in response
     const playerPredictionsMap: Record<number, number> = {};
@@ -707,6 +532,8 @@ IMPORTANT Analysis Guidelines:
 
     return new Response(JSON.stringify({
       success: true,
+      requested_gameweek_id: targetGwId,
+      chip_analysis_meta: chipContext.meta,
       team: savedTeam,
       transfers: aiResult?.transfers || [],
       suggested_lineup: aiResult?.suggested_lineup || [],
@@ -731,11 +558,9 @@ IMPORTANT Analysis Guidelines:
   }
 });
 
-function generateFallbackAnalysis(
+function generateTeamAnalysis(
   userPlayerPreds: any[],
-  otherPlayerPreds: any[],
-  freeTransfers: number,
-  chipsAvailable: string[]
+  otherPlayerPreds: any[]
 ) {
   // Simple fallback: find lowest performing players and suggest replacements
   const sortedUserPlayers = [...userPlayerPreds].sort((a, b) => a.predicted_points - b.predicted_points);
@@ -793,39 +618,6 @@ function generateFallbackAnalysis(
     suggestedLineup.push(p.player_id);
   }
 
-  // Find best captain candidate in user's team
-  const bestCandidate = sortedByPoints[0];
-
-  // Find best overall captain candidate from ALL players
-  const bestOverallCandidate = otherPlayerPreds.reduce((best, pred) =>
-    pred.predicted_points > (best?.predicted_points || 0) ? pred : best
-    , otherPlayerPreds[0]);
-
-  // Enhanced chip analysis with candidates
-  const chipAnalysis = chipsAvailable.map(chip => {
-    if (chip === 'triple_captain') {
-      return {
-        chip_name: chip,
-        success_percentage: bestCandidate && bestCandidate.predicted_points > 8 ? 65 : 30,
-        recommendation: bestCandidate && bestCandidate.predicted_points > 10 ? 'use' : 'save',
-        analysis: bestCandidate
-          ? `${bestCandidate.player?.web_name} has ${bestCandidate.predicted_points.toFixed(1)} predicted points. ${bestCandidate.predicted_points > 10 ? 'Great week for TC!' : 'Consider waiting for a better opportunity.'}`
-          : 'Analyze fixture difficulty for best TC timing.',
-        best_candidate: bestCandidate?.player?.web_name,
-        candidate_predicted_points: bestCandidate?.predicted_points,
-        best_overall_candidate: bestOverallCandidate?.player?.web_name,
-        best_overall_candidate_team: bestOverallCandidate?.player?.teams?.short_name,
-        best_overall_candidate_points: bestOverallCandidate?.predicted_points,
-      };
-    }
-    return {
-      chip_name: chip,
-      success_percentage: chip === 'wildcard' ? 45 : chip === 'freehit' ? 40 : 35,
-      recommendation: 'save',
-      analysis: `Consider saving ${chip} for a better opportunity. Look for blank/double gameweeks.`
-    };
-  });
-
   // Calculate team comparison
   const currentPoints = userPlayerPreds.reduce((sum, p) => sum + (p.predicted_points || 0), 0);
   const topPlayers = [...otherPlayerPreds].slice(0, 15);
@@ -834,7 +626,6 @@ function generateFallbackAnalysis(
   return {
     transfers,
     suggested_lineup: suggestedLineup,
-    chip_analysis: chipAnalysis,
     team_comparison: {
       current_predicted_points: Math.round(currentPoints * 10) / 10,
       optimal_potential_points: Math.round(optimalPoints * 10) / 10,

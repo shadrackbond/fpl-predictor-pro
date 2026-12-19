@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
-    "test:model": "esbuild scripts/verify-prediction-engine.ts --bundle --platform=node --format=esm --outfile=.model-test/verify.mjs && node .model-test/verify.mjs"
+    "test:model": "esbuild scripts/verify-prediction-engine.ts --bundle --platform=node --format=esm --outfile=.model-test/verify.mjs && node .model-test/verify.mjs",
+    "test:chips": "esbuild scripts/verify-chip-analysis.ts --bundle --platform=node --format=esm --outfile=.model-test/chips.mjs && node .model-test/chips.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

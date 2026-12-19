@@ -107,6 +107,7 @@ export function useFetchFPLData() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['gameweeks'] });
+      queryClient.invalidateQueries({ queryKey: ['team-analysis'] });
       queryClient.invalidateQueries({ queryKey: ['players'] });
       queryClient.invalidateQueries({ queryKey: ['fixtures'] });
       queryClient.invalidateQueries({ queryKey: ['predictions'] });
@@ -129,6 +130,7 @@ export function useGeneratePredictions() {
     },
     onSuccess: (data, { gameweek_id }) => {
       queryClient.invalidateQueries({ queryKey: ['prediction-status', gameweek_id] });
+      queryClient.invalidateQueries({ queryKey: ['team-analysis'] });
       if (data?.cached) {
         queryClient.invalidateQueries({ queryKey: ['predictions', gameweek_id] });
         queryClient.invalidateQueries({ queryKey: ['optimal-team', gameweek_id] });
