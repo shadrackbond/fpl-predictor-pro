@@ -73,6 +73,34 @@ supabase functions deploy update-actual-results
 
 The projection engine no longer needs an LLM key. Other optional AI-assistant functions in the repository may still require the provider secret already used by the project.
 
+### Assistant availability
+
+The assistant uses Lovable's AI gateway with the server-side `LOVABLE_API_KEY`.
+HTTP 402 means the gateway's AI credits are exhausted: replenish that provider balance
+to restore full AI replies. Importing an FPL team does not resolve a billing error.
+Never put this key in a `VITE_` variable or commit it to the repository.
+
+Deploy the assistant backend separately from the frontend:
+
+```bash
+supabase functions deploy ai-fpl-assistant
+```
+
+The default model is `google/gemini-3.8-flash`; the optional server secret
+`FPL_ASSISTANT_MODEL` can override it with a model supported by the gateway.
+Requests make one provider call at most, with a 30-second provider timeout and a
+2,048-token output limit. No automatic paid retries are made.
+
+When credits, configuration or the provider are unavailable, the backend returns
+explicitly labelled basic, rule-based guidance with `degraded: true` and a reason
+`code`. This is not a full conversational AI answer. The frontend also handles the
+older deployed backend's HTTP 402/429 errors, so updating the frontend alone can
+show the correct reason and basic guidance. Network, session and deployment
+errors have separate messages. Basic replies and error messages are excluded from
+AI conversation history.
+
+Run `npm run test:assistant` for the request/error/fallback regression checks.
+
 After deployment:
 
 1. Sign in to FPL Edge.

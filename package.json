@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
     "test:model": "esbuild scripts/verify-prediction-engine.ts --bundle --platform=node --format=esm --outfile=.model-test/verify.mjs && node .model-test/verify.mjs",
-    "test:chips": "esbuild scripts/verify-chip-analysis.ts --bundle --platform=node --format=esm --outfile=.model-test/chips.mjs && node .model-test/chips.mjs"
+    "test:chips": "esbuild scripts/verify-chip-analysis.ts --bundle --platform=node --format=esm --outfile=.model-test/chips.mjs && node .model-test/chips.mjs",
+    "test:assistant": "esbuild scripts/verify-assistant.ts --bundle --platform=node --format=esm --packages=external --outfile=.model-test/assistant.mjs && node .model-test/assistant.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

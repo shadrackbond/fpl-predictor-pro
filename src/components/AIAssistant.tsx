@@ -15,12 +15,15 @@ import {
 import { cn } from '@/lib/utils';
 import { supabase } from '@/integrations/supabase/client';
 import ReactMarkdown from 'react-markdown';
+import { resolveAssistantReply, type AssistantReply } from '@/lib/assistant-response';
 
 interface Message {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   timestamp: Date;
+  mode?: AssistantReply['mode'];
+  notice?: string;
 }
 
 interface AssistantTeamData {
@@ -89,26 +92,32 @@ export function AIAssistant({
     setIsLoading(true);
 
     try {
-      const { data, error } = await supabase.functions.invoke('ai-fpl-assistant', {
+      const result = await supabase.functions.invoke('ai-fpl-assistant', {
+        timeout: 45_000,
         body: {
           question: userMessage.content,
           team_data: teamData,
           gameweek_id: gameweekId,
           predictions: predictions ? Object.fromEntries(predictions) : {},
-          conversation_history: messages.slice(-6).map(m => ({
+          conversation_history: messages.filter(m => !m.mode || m.mode === 'ai').slice(-6).map(m => ({
             role: m.role,
             content: m.content,
           })),
         },
       });
 
-      if (error) throw error;
-      if (data?.error && !data?.response) throw new Error(data.error);
+      const reply = await resolveAssistantReply(result, {
+        question: userMessage.content,
+        teamData,
+        predictions: predictions ? Object.fromEntries(predictions) : {},
+      });
 
       const assistantMessage: Message = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: data?.response || "I'm sorry, I couldn't process that request. Please try again.",
+        content: reply.content,
+        mode: reply.mode,
+        notice: reply.notice,
         timestamp: new Date(),
       };
 
@@ -118,7 +127,8 @@ export function AIAssistant({
       const errorMessage: Message = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: "Sorry, I couldn't get a response. Please try again. Importing your team can help me give more personalized advice.",
+        content: "The assistant request could not be completed. Please check your connection and try again.",
+        mode: 'error',
         timestamp: new Date(),
       };
       setMessages(prev => [...prev, errorMessage]);
@@ -234,6 +244,13 @@ export function AIAssistant({
                   )}>
                     {message.role === 'assistant' ? (
                       <div className="prose prose-sm dark:prose-invert max-w-none [&>p]:mb-2 [&>ul]:mb-2 [&>ol]:mb-2 [&_pre]:overflow-x-auto [&_strong]:text-primary">
+                        {message.mode === 'basic' && (
+                          <div className="not-prose mb-3 space-y-2 border-b border-border pb-3">
+                            <Badge variant="outline">Basic advice · AI unavailable</Badge>
+                            <p className="text-sm text-muted-foreground">{message.notice}</p>
+                          </div>
+                        )}
+                        {message.mode === 'error' && <Badge variant="outline" className="not-prose mb-2">Request failed</Badge>}
                         <ReactMarkdown>{message.content}</ReactMarkdown>
                       </div>
                     ) : (
@@ -275,6 +292,7 @@ export function AIAssistant({
               ref={inputRef}
               aria-label="Your FPL question"
               value={input}
+              maxLength={4000}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask about your team..."
               disabled={isLoading}
