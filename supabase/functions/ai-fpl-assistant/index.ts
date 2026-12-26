@@ -1,9 +1,11 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { assistantIssue, AssistantProviderError, fallbackAssistantResponse, getAssistantCompletion, type AssistantIssueCode } from '../_shared/assistant-response.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
 serve(async (req) => {
@@ -11,46 +13,49 @@ serve(async (req) => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Use POST to ask a question.' }), {
+      status: 405, headers: { ...corsHeaders, 'Content-Type': 'application/json', Allow: 'POST, OPTIONS' },
+    });
+  }
+
+  let body;
+  try { body = await req.json(); } catch {
+    return new Response(JSON.stringify({ error: 'A JSON request body is required.' }), {
+      status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
+  const question: string = typeof body?.question === 'string' ? body.question.trim() : '';
+  if (!question || question.length > 4000) {
+    return new Response(JSON.stringify({ error: 'question must contain 1 to 4000 characters' }), {
+      status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+  const team_data = body?.team_data && typeof body.team_data === 'object' ? body.team_data : null;
+  const predictions: Record<string, number> = body?.predictions && typeof body.predictions === 'object' ? body.predictions : {};
+  const risk_profile = ['conservative', 'balanced', 'aggressive'].includes(body?.risk_profile) ? body.risk_profile : 'balanced';
+  const basicResponse = (code: AssistantIssueCode) => new Response(JSON.stringify({
+    response: fallbackAssistantResponse(question, team_data, predictions, risk_profile),
+    degraded: true,
+    ...assistantIssue(code),
+  }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
   try {
-    const body = await req.json();
-
-    const question: string = typeof body?.question === 'string' ? body.question.trim() : '';
-    if (!question) {
-      return new Response(JSON.stringify({ error: 'question is required' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const team_data = body?.team_data ?? null;
-    const gameweek_id: number | null = typeof body?.gameweek_id === 'number' ? body.gameweek_id : null;
-    const predictions: Record<string, number> = body?.predictions && typeof body.predictions === 'object' ? body.predictions : {};
-    const risk_profile: string = typeof body?.risk_profile === 'string' ? body.risk_profile : 'balanced';
-    const conversation_history: Array<{ role: string; content: string }> = Array.isArray(body?.conversation_history)
-      ? body.conversation_history.filter((m: any) => m && typeof m.role === 'string' && typeof m.content === 'string')
+    const gameweek_id: number | null = Number.isInteger(body?.gameweek_id) ? body.gameweek_id : null;
+    const conversation_history: Array<{ role: 'user' | 'assistant'; content: string }> = Array.isArray(body?.conversation_history)
+      ? body.conversation_history
+        .filter((m: { role?: unknown; content?: unknown } | null) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .slice(-6)
+        .map((m: { role: 'user' | 'assistant'; content: string }) => ({ role: m.role, content: m.content.slice(0, 8000) }))
       : [];
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     const lovableApiKey = Deno.env.get('LOVABLE_API_KEY');
 
-    if (!supabaseUrl || !supabaseServiceKey) {
-      return new Response(JSON.stringify({
-        response: fallbackAssistantResponse(question, team_data, predictions, risk_profile),
-        degraded: true,
-      }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    if (!lovableApiKey) {
-      return new Response(JSON.stringify({
-        response: fallbackAssistantResponse(question, team_data, predictions, risk_profile),
-        degraded: true,
-      }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    if (!supabaseUrl || !supabaseServiceKey) return basicResponse('context_unavailable');
+    if (!lovableApiKey) return basicResponse('provider_not_configured');
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
@@ -171,10 +176,10 @@ USER'S TEAM:
 - Team Name: ${team_data.team_name || 'Unknown'}
 - Overall Rank: ${team_data.overall_rank?.toLocaleString() || 'N/A'}
 - Overall Points: ${team_data.overall_points || 0}
-- Bank: £${(team_data.bank || 0).toFixed(1)}M
-- Free Transfers: ${team_data.free_transfers || 1}
+- Bank: £${Number(team_data.bank ?? 0).toFixed(1)}M
+- Free Transfers: ${team_data.free_transfers ?? 1}
 - Chips Available: ${Array.isArray(team_data.chips_available) ? team_data.chips_available.join(', ') : 'Unknown'}
-` : 'No team data available - user needs to import their team first.';
+` : 'No imported team is available. Answer general questions normally; ask for squad details only when the question needs them.';
 
     const topPlayersContext = topPredictions?.length ? `
 TOP PREDICTED PLAYERS THIS GAMEWEEK:
@@ -306,50 +311,11 @@ BEHAVIOR RULES
       { role: 'user', content: question },
     ];
 
-    const aiResponse = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${lovableApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'google/gemini-2.5-flash',
-        messages,
-        max_tokens: 4096,
-      }),
+    const responseContent = await getAssistantCompletion({
+      apiKey: lovableApiKey,
+      model: Deno.env.get('FPL_ASSISTANT_MODEL') || 'google/gemini-3.8-flash',
+      messages,
     });
-
-    if (!aiResponse.ok) {
-      const errorText = await aiResponse.text();
-      console.error('AI API error:', aiResponse.status, errorText);
-      
-      if (aiResponse.status === 429) {
-        return new Response(JSON.stringify({
-          response: "I'm receiving too many requests right now. Please try again in a moment.",
-        }), {
-          status: 429,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-      if (aiResponse.status === 402) {
-        return new Response(JSON.stringify({
-          response: "AI credits have been exhausted. Please try again later.",
-        }), {
-          status: 402,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-
-      return new Response(JSON.stringify({
-        response: "I'm having trouble processing that request. Please try again in a moment.",
-      }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const aiData = await aiResponse.json();
-    const responseContent = aiData.choices?.[0]?.message?.content || 
-      "I couldn't generate a response. Please try rephrasing your question.";
 
     return new Response(JSON.stringify({
       response: responseContent,
@@ -358,59 +324,8 @@ BEHAVIOR RULES
     });
 
   } catch (error) {
-    console.error('AI Assistant error:', error);
-    return new Response(JSON.stringify({
-      error: 'Internal server error',
-      response: "Sorry, I encountered an error. Please try again.",
-    }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    const code = error instanceof AssistantProviderError ? error.code : 'context_unavailable';
+    console.error('AI Assistant unavailable:', code);
+    return basicResponse(code);
   }
 });
-
-function fallbackAssistantResponse(
-  question: string,
-  teamData: unknown,
-  predictions: Record<string, number>,
-  riskProfile: string,
-): string {
-  const lowerQuestion = question.toLowerCase();
-  const team = teamData && typeof teamData === 'object'
-    ? teamData as { team_name?: string; free_transfers?: number; bank?: number }
-    : null;
-  const predictionValues = Object.values(predictions)
-    .map(value => Number(value))
-    .filter(value => Number.isFinite(value));
-  const averagePrediction = predictionValues.length
-    ? predictionValues.reduce((sum, value) => sum + value, 0) / predictionValues.length
-    : 0;
-
-  let directAnswer = 'I can help with general FPL strategy, but detailed player-specific advice needs the live assistant provider to be configured.';
-  if (lowerQuestion.includes('captain')) {
-    directAnswer = 'Captain the player in your starting XI with the best mix of predicted points, secure minutes, and low downside. Avoid high-rotation or injury-flagged players even if their ceiling is strong.';
-  } else if (lowerQuestion.includes('wildcard')) {
-    directAnswer = 'Wildcard only if your squad needs several structural fixes. If you are happy with most starters and only need one or two changes, preserve the chip.';
-  } else if (lowerQuestion.includes('transfer') || lowerQuestion.includes('hit')) {
-    directAnswer = 'Prioritize transfers that improve expected points over multiple gameweeks, not just the next fixture. A hit usually needs a clear projected gain plus better medium-term fixtures.';
-  } else if (lowerQuestion.includes('bench')) {
-    directAnswer = 'Bench the lowest expected-minutes player first, then compare fixture difficulty and attacking or clean-sheet upside.';
-  }
-
-  const teamContext = team
-    ? `Your saved team context is available: ${team.team_name || 'unnamed team'}, ${team.free_transfers || 1} free transfer(s), and £${Number(team.bank || 0).toFixed(1)}m in the bank.`
-    : 'No imported team context is available yet, so import your FPL team for personalized advice.';
-
-  const projectionContext = predictionValues.length
-    ? `I received ${predictionValues.length} projection value(s); their average is ${averagePrediction.toFixed(1)} points.`
-    : 'No projection values were provided with this chat request.';
-
-  return `**Answer:** ${directAnswer}
-
-**Analysis:**
-- ${teamContext}
-- ${projectionContext}
-- Risk profile: ${riskProfile || 'balanced'}.
-
-**Strategy Tip:** Refresh projections before making deadline decisions, then compare captaincy, transfer, and bench calls against expected minutes and fixture difficulty.`;
-}
