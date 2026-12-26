@@ -1,7 +1,7 @@
 export type AssistantIssueCode =
   | 'credits_exhausted' | 'rate_limited' | 'provider_not_configured'
   | 'provider_auth_error' | 'provider_unavailable' | 'provider_timeout'
-  | 'invalid_response' | 'context_unavailable';
+  | 'invalid_response' | 'context_unavailable' | 'request_rejected';
 
 export interface AssistantIssue {
   code: AssistantIssueCode;
@@ -9,7 +9,7 @@ export interface AssistantIssue {
 }
 
 const issueMessages: Record<AssistantIssueCode, string> = {
-  credits_exhausted: 'The AI service has run out of credits. The app owner needs to replenish its AI balance to restore full AI replies. Retrying or importing a team will not fix this.',
+  credits_exhausted: 'The configured AI services have run out of credits. The app owner needs to check provider balances and fallback configuration. Importing a team will not fix this.',
   rate_limited: 'The AI service is temporarily rate limited. Please wait before trying again.',
   provider_not_configured: 'The AI service is not configured. The app owner needs to configure its provider key.',
   provider_auth_error: 'The AI service could not authenticate. The app owner needs to check its provider key.',
@@ -17,6 +17,7 @@ const issueMessages: Record<AssistantIssueCode, string> = {
   provider_timeout: 'The AI service took too long to respond. Please try again later.',
   invalid_response: 'The AI service returned an empty or unreadable answer. Please try again later.',
   context_unavailable: 'The assistant could not load its FPL data. Please try again later.',
+  request_rejected: 'The AI service could not accept this request. Try rephrasing your question; the app owner may need to check the model configuration.',
 };
 
 export function assistantIssue(code: AssistantIssueCode): AssistantIssue {
@@ -28,61 +29,9 @@ export function isAssistantIssueCode(value: unknown): value is AssistantIssueCod
 }
 
 export class AssistantProviderError extends Error {
-  constructor(public readonly code: AssistantIssueCode) {
+  constructor(public readonly code: AssistantIssueCode, public readonly retryAfterMs?: number) {
     super(issueMessages[code]);
     this.name = 'AssistantProviderError';
-  }
-}
-
-// One bounded request, with no automatic retries or second-provider spending.
-export async function getAssistantCompletion({
-  apiKey,
-  model,
-  messages,
-  fetcher = fetch,
-  timeoutMs = 30_000,
-}: {
-  apiKey: string;
-  model: string;
-  messages: Array<{ role: string; content: string }>;
-  fetcher?: typeof fetch;
-  timeoutMs?: number;
-}): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetcher('https://ai.gateway.lovable.dev/v1/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, max_tokens: 2048 }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      const code = response.status === 402 ? 'credits_exhausted'
-        : response.status === 429 ? 'rate_limited'
-        : [401, 403].includes(response.status) ? 'provider_auth_error'
-        : 'provider_unavailable';
-      // Do not log/return upstream bodies, which can contain provider internals.
-      await response.body?.cancel();
-      throw new AssistantProviderError(code);
-    }
-    let data;
-    try {
-      data = await response.json();
-    } catch {
-      throw new AssistantProviderError('invalid_response');
-    }
-    const content = data?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) {
-      throw new AssistantProviderError('invalid_response');
-    }
-    return content.trim();
-  } catch (error) {
-    if (controller.signal.aborted) throw new AssistantProviderError('provider_timeout');
-    if (error instanceof AssistantProviderError) throw error;
-    throw new AssistantProviderError('provider_unavailable');
-  } finally {
-    clearTimeout(timer);
   }
 }
 

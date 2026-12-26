@@ -1,6 +1,10 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { assistantIssue, AssistantProviderError, fallbackAssistantResponse, getAssistantCompletion, type AssistantIssueCode } from '../_shared/assistant-response.ts';
+import { assistantIssue, AssistantProviderError, fallbackAssistantResponse, type AssistantIssueCode } from '../_shared/assistant-response.ts';
+import { createAssistantRouter } from '../_shared/assistant-provider.ts';
+import { selectAssistantPlayers } from '../_shared/assistant-context.ts';
+
+const routeAssistant = createAssistantRouter();
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -53,9 +57,10 @@ serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     const lovableApiKey = Deno.env.get('LOVABLE_API_KEY');
+    const geminiApiKey = Deno.env.get('GEMINI_API_KEY');
 
     if (!supabaseUrl || !supabaseServiceKey) return basicResponse('context_unavailable');
-    if (!lovableApiKey) return basicResponse('provider_not_configured');
+    if (!lovableApiKey?.trim() && !geminiApiKey?.trim()) return basicResponse('provider_not_configured');
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
@@ -101,10 +106,10 @@ serve(async (req) => {
         .eq('gameweek_id', activeGameweekId)
         .order('predicted_points', { ascending: false })
         .limit(40) : Promise.resolve({ data: [] }),
-      // Every player in the current FPL database (full squad list, no truncation)
+      // Search official rows locally, then send a bounded relevant shortlist to the provider.
       supabase
         .from('players')
-        .select('fpl_id, web_name, position, price, form, status, minutes, selected_by_percent, total_points, goals_scored, assists, chance_of_playing_next_round, news, teams:team_id (short_name)')
+        .select('id, fpl_id, web_name, position, price, form, status, minutes, selected_by_percent, total_points, goals_scored, assists, chance_of_playing_next_round, news, teams:team_id (short_name)')
         .order('total_points', { ascending: false })
         .limit(1000),
       // All teams
@@ -123,13 +128,13 @@ serve(async (req) => {
         .select('web_name, status, news, chance_of_playing_next_round, selected_by_percent, teams:team_id (short_name)')
         .neq('status', 'a')
         .order('selected_by_percent', { ascending: false })
-        .limit(60),
+        .limit(20),
       // Latest news headlines
       supabase
         .from('news_articles')
         .select('title, published_at, source')
         .order('published_at', { ascending: false })
-        .limit(15),
+        .limit(10),
     ]);
 
     const topPredictions = topPredictionsRes.data;
@@ -142,7 +147,12 @@ serve(async (req) => {
     // Build validated player list for the AI
     const validTeams = (teams || []).map((t: any) => t.short_name).join(', ');
 
-    const activePlayersList = (allPlayers || [])
+    const selectedPlayers = selectAssistantPlayers(
+      allPlayers || [], question, conversation_history,
+      (topPredictions || []).map((p: any) => p.player?.fpl_id).filter((id: unknown) => typeof id === 'number'),
+      Array.isArray(team_data?.player_ids) ? team_data.player_ids : [],
+    );
+    const activePlayersList = selectedPlayers
       .map((p: any) => {
         const flag = p.status && p.status !== 'a'
           ? ` ⚠${p.status}${p.chance_of_playing_next_round != null ? ` ${p.chance_of_playing_next_round}%` : ''}`
@@ -203,14 +213,14 @@ Your goal is to help users make better FPL decisions using ONLY current and accu
 CRITICAL DATA RULES
 ═══════════════════════════════════════
 
-1. **ONLY reference players from the ACTIVE PLAYERS LIST below.** These are the only players currently in the Premier League this season.
-2. **NEVER** suggest players who have left the Premier League, are retired, or are not in the list below.
-3. If you are unsure about a player, respond: "I cannot confirm that player is currently in the Premier League this season."
-4. If a user asks about an outdated/transferred player (e.g. "Should I bring in Eden Hazard?"), clearly state they are not available and suggest current alternatives from the list.
+1. Recommend players only when they appear in the provided shortlist or predicted-player data.
+2. Never invent players, prices, injuries or projections. Use only the supplied records.
+3. The shortlist is not the complete league: an omitted name does not prove a player has left. Ask for the exact FPL name if you cannot identify a player.
+4. If the supplied data cannot answer the question, state that limitation and suggest supported alternatives.
 5. Prioritize players who are: likely to start, in form, have good upcoming fixtures.
-6. The ACTIVE PLAYERS DATABASE is the **complete** official FPL player list for this season, synced from the official API — if a name is in it, that player IS in the Premier League right now (including new signings).
-7. Use the INJURIES / AVAILABILITY FLAGS and LATEST FPL NEWS sections for injury, suspension and rotation questions — you DO have this data, never say you lack real-time availability info.
-8. You have fixtures for this gameweek plus the next four, so you CAN analyse short fixture runs and fixture swings.
+6. The ACTIVE PLAYERS SHORTLIST is selected from the current FPL database using the question, recent questions, imported squad and predictions.
+7. Use the provided availability and news records; do not claim real-time information or that omitted flags prove a player is fit.
+8. Analyse fixture runs only to the extent the supplied fixture data supports them.
 
 ═══════════════════════════════════════
 CURRENT SEASON DATA
@@ -238,7 +248,7 @@ ${teamContext}
 
 ${riskContext}
 
-ACTIVE PLAYERS DATABASE (complete current-season FPL player list, ${(allPlayers || []).length} players):
+ACTIVE PLAYERS SHORTLIST (${selectedPlayers.length} relevant players; not the full league):
 ${activePlayersList || 'No player data loaded - give general advice only.'}
 
 
@@ -295,7 +305,7 @@ BEHAVIOR RULES
 ═══════════════════════════════════════
 
 - Be concise, analytical, accurate, and structured
-- Never hallucinate players - only use the ACTIVE PLAYERS DATABASE above
+- Never hallucinate players - only use the supplied player records
 - Never reference past FPL seasons unless specifically asked
 - Always give actionable advice backed by data
 - If the request is unclear, ask a clarifying question (e.g. "Do you want advice for this gameweek or long-term?")
@@ -311,14 +321,20 @@ BEHAVIOR RULES
       { role: 'user', content: question },
     ];
 
-    const responseContent = await getAssistantCompletion({
-      apiKey: lovableApiKey,
-      model: Deno.env.get('FPL_ASSISTANT_MODEL') || 'google/gemini-3.8-flash',
+    const completion = await routeAssistant({
+      lovableApiKey,
+      geminiApiKey,
+      lovableModel: Deno.env.get('FPL_ASSISTANT_MODEL'),
+      geminiModel: Deno.env.get('FPL_ASSISTANT_GEMINI_MODEL'),
+      primaryProvider: Deno.env.get('FPL_ASSISTANT_PRIMARY_PROVIDER') === 'gemini' ? 'gemini' : 'lovable',
       messages,
     });
 
     return new Response(JSON.stringify({
-      response: responseContent,
+      response: completion.content,
+      provider: completion.provider,
+      model: completion.model,
+      fallback_used: completion.fallback_used,
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });

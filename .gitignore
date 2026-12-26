@@ -1,2 +1,7 @@
 node_modules
 .model-test/
+.env.local
+.env.*.local
+supabase/functions/.env
+supabase/functions/.env.*
+!supabase/functions/.env.example
