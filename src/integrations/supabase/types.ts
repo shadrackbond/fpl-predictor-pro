@@ -16,11 +16,6 @@ export type Database = {
     Tables: {
       chip_analysis: {
         Row: {
-          metadata: Json | null
-          details: Json | null
-          horizon: number | null
-          expected_gain: number | null
-          analysis_version: string | null
           analysis: string | null
           chip_name: string
           created_at: string
@@ -30,12 +25,8 @@ export type Database = {
           success_percentage: number | null
           user_team_id: number | null
         }
+        ComputedFields: never
         Insert: {
-          metadata?: Json | null
-          details?: Json | null
-          horizon?: number | null
-          expected_gain?: number | null
-          analysis_version?: string | null
           analysis?: string | null
           chip_name: string
           created_at?: string
@@ -46,11 +37,6 @@ export type Database = {
           user_team_id?: number | null
         }
         Update: {
-          metadata?: Json | null
-          details?: Json | null
-          horizon?: number | null
-          expected_gain?: number | null
-          analysis_version?: string | null
           analysis?: string | null
           chip_name?: string
           created_at?: string
@@ -83,6 +69,7 @@ export type Database = {
           predicted_points: number | null
           reason: string | null
         }
+        ComputedFields: never
         Insert: {
           alert_type: string
           confidence?: number | null
@@ -139,6 +126,7 @@ export type Database = {
           id: number
           kickoff_time: string | null
         }
+        ComputedFields: never
         Insert: {
           away_score?: number | null
           away_team_difficulty?: number | null
@@ -205,6 +193,7 @@ export type Database = {
           name: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           average_score?: number | null
           created_at?: string
@@ -245,6 +234,7 @@ export type Database = {
           title: string | null
           url: string | null
         }
+        ComputedFields: never
         Insert: {
           content?: string | null
           id?: number
@@ -287,6 +277,7 @@ export type Database = {
           updated_at: string | null
           vice_captain_id: number | null
         }
+        ComputedFields: never
         Insert: {
           accuracy_percentage?: number | null
           actual_points?: number | null
@@ -344,6 +335,7 @@ export type Database = {
           trending_direction: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           gameweek_id?: number | null
@@ -407,6 +399,7 @@ export type Database = {
           risk_level: string | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           actual_points?: number | null
           ai_analysis?: string | null
@@ -521,6 +514,7 @@ export type Database = {
           value_season: number | null
           web_name: string
         }
+        ComputedFields: never
         Insert: {
           assists?: number | null
           bonus?: number | null
@@ -646,12 +640,8 @@ export type Database = {
           calibration_bias: number | null
           correct_predictions: number | null
           created_at: string | null
-          evaluation_method: string | null
           gameweek_id: number | null
           id: number
-          interval_coverage_percentage: number | null
-          median_absolute_error: number | null
-          model_version: string | null
           players_analyzed: number | null
           rmse: number | null
           total_actual_points: number | null
@@ -659,18 +649,15 @@ export type Database = {
           updated_at: string | null
           within_two_percentage: number | null
         }
+        ComputedFields: never
         Insert: {
           accuracy_percentage?: number | null
           avg_prediction_error?: number | null
           calibration_bias?: number | null
           correct_predictions?: number | null
           created_at?: string | null
-          evaluation_method?: string | null
           gameweek_id?: number | null
           id?: number
-          interval_coverage_percentage?: number | null
-          median_absolute_error?: number | null
-          model_version?: string | null
           players_analyzed?: number | null
           rmse?: number | null
           total_actual_points?: number | null
@@ -684,12 +671,8 @@ export type Database = {
           calibration_bias?: number | null
           correct_predictions?: number | null
           created_at?: string | null
-          evaluation_method?: string | null
           gameweek_id?: number | null
           id?: number
-          interval_coverage_percentage?: number | null
-          median_absolute_error?: number | null
-          model_version?: string | null
           players_analyzed?: number | null
           rmse?: number | null
           total_actual_points?: number | null
@@ -722,6 +705,7 @@ export type Database = {
           total_processed: number | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           completed_at?: string | null
           created_at?: string | null
@@ -761,6 +745,7 @@ export type Database = {
           old_price: number
           player_id: number | null
         }
+        ComputedFields: never
         Insert: {
           change_date?: string | null
           created_at?: string | null
@@ -796,6 +781,7 @@ export type Database = {
           id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           created_at?: string
@@ -828,6 +814,7 @@ export type Database = {
           strength_overall: number | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           fpl_id: number
@@ -868,6 +855,7 @@ export type Database = {
           reason: string | null
           user_team_id: number | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           gameweek_id?: number | null
@@ -919,6 +907,7 @@ export type Database = {
           user_id: string | null
           vice_captain_id: number | null
         }
+        ComputedFields: never
         Insert: {
           active_chip?: string | null
           bank?: number | null
