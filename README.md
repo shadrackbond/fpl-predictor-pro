@@ -75,10 +75,12 @@ The projection engine no longer needs an LLM key. Other optional AI-assistant fu
 
 ### Assistant availability
 
-The assistant uses Lovable's AI gateway with the server-side `LOVABLE_API_KEY`.
-HTTP 402 means the gateway's AI credits are exhausted: replenish that provider balance
-to restore full AI replies. Importing an FPL team does not resolve a billing error.
-Never put this key in a `VITE_` variable or commit it to the repository.
+The assistant tries Lovable's AI gateway first, then calls Google's Gemini API
+directly if the primary provider has exhausted credits, is rate limited, cannot
+authenticate, times out or is temporarily unavailable. Add `GEMINI_API_KEY` in
+your Supabase project's **Edge Functions → Secrets** to enable the backup. Keep
+the existing `LOVABLE_API_KEY` configured. Never put provider keys in `VITE_`
+variables or commit them to the repository.
 
 Deploy the assistant backend separately from the frontend:
 
@@ -86,12 +88,15 @@ Deploy the assistant backend separately from the frontend:
 supabase functions deploy ai-fpl-assistant
 ```
 
-The default model is `google/gemini-3.8-flash`; the optional server secret
-`FPL_ASSISTANT_MODEL` can override it with a model supported by the gateway.
-Requests make one provider call at most, with a 30-second provider timeout and a
-2,048-token output limit. No automatic paid retries are made.
+The Gemini default is `gemini-3.5-flash-lite`, configurable through
+`FPL_ASSISTANT_GEMINI_MODEL`. Lovable defaults to `google/gemini-3.8-flash`,
+configurable through `FPL_ASSISTANT_MODEL`. To prefer direct Gemini immediately,
+set `FPL_ASSISTANT_PRIMARY_PROVIDER=gemini`. Gemini also works when no Lovable key
+is configured. Each question makes at most one request per configured provider,
+sequentially, with a 2,048-token output cap. Warm instances temporarily skip
+providers that fail. Player context is limited to 60 relevant database records.
 
-When credits, configuration or the provider are unavailable, the backend returns
+When all configured providers are unavailable, the backend returns
 explicitly labelled basic, rule-based guidance with `degraded: true` and a reason
 `code`. This is not a full conversational AI answer. The frontend also handles the
 older deployed backend's HTTP 402/429 errors, so updating the frontend alone can
@@ -100,6 +105,8 @@ errors have separate messages. Basic replies and error messages are excluded fro
 AI conversation history.
 
 Run `npm run test:assistant` for the request/error/fallback regression checks.
+See [assistant provider setup](docs/assistant-providers.md) for the local secret
+template, deployment steps, model settings, cooldown behavior and troubleshooting.
 
 After deployment:
 
