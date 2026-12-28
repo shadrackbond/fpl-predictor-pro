@@ -9,6 +9,14 @@ The default order is Lovable then Gemini. A Gemini answer is a full AI response,
 not the rule-based fallback. Predictions and chip calculations remain statistical;
 this integration adds no AI calls to those features or the news scraper.
 
+The app chat and MCP server share the FPL guidance in
+`supabase/functions/_shared/fpl-assistant-guidelines.ts`: data validation,
+decision factors, risk preferences and the Answer / Analysis / Suggested Players
+/ Strategy Tip format. `npm run build` regenerates the MCP function with these
+instructions. Deploy both `ai-fpl-assistant` and `mcp` after changing the shared
+guidance; refresh the connected MCP tool metadata in ChatGPT afterward. This
+changes instructions only, not OAuth settings, tool permissions or API usage.
+
 ## Production setup
 
 In the Supabase project dashboard, open **Edge Functions → Secrets** and add
