@@ -198,6 +198,76 @@ var get_gameweek_fixtures_default = defineTool4({
   }
 });
 
+// src/lib/mcp/tools/run-chip-analysis.ts
+import { defineTool as defineTool5 } from "npm:@lovable.dev/mcp-js@0.26.2";
+import { z as z4 } from "npm:zod@^3.25.76";
+var failure = (text) => ({ content: [{ type: "text", text }], isError: true });
+var run_chip_analysis_default = defineTool5({
+  name: "run_chip_analysis",
+  title: "Run my FPL chip analysis",
+  description: "Run the app's statistical chip analysis for the signed-in user's latest imported team. Returns Wildcard, Free Hit, Bench Boost and Triple Captain recommendations, expected gains, candidates and data warnings. Defaults to the next gameweek, then current. Uses fresh public FPL data and no AI credits; does not save changes or activate chips.",
+  inputSchema: {
+    gameweek: z4.number().int().min(1).max(100).optional().describe("Official FPL gameweek number, not an internal database ID. Omit to plan for the next gameweek, or current if no next event is set.")
+  },
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  handler: async ({ gameweek }, ctx) => {
+    if (!ctx.isAuthenticated() || !ctx.getUserId()) return failure("Not authenticated");
+    try {
+      const supabase = supabaseForUser(ctx);
+      const { data: team, error: teamError } = await supabase.from("user_teams").select("fpl_team_id").eq("user_id", ctx.getUserId()).order("updated_at", { ascending: false }).limit(1).maybeSingle();
+      if (teamError) return failure("Your saved team could not be loaded. Please try again.");
+      if (!team) return failure("No team saved yet. Import your FPL team in the app first.");
+      if (!Number.isInteger(team.fpl_team_id) || team.fpl_team_id <= 0) {
+        return failure("The saved FPL Team ID is invalid. Import your team again in the app.");
+      }
+      const query = () => supabase.from("gameweeks").select("id, fpl_id");
+      let event = await (gameweek !== void 0 ? query().eq("fpl_id", gameweek) : query().eq("is_next", true)).maybeSingle();
+      if (!event.error && !event.data && gameweek === void 0) {
+        event = await query().eq("is_current", true).maybeSingle();
+      }
+      if (event.error || !event.data || !Number.isInteger(event.data.id) || !Number.isInteger(event.data.fpl_id) || event.data.fpl_id < 1) {
+        return failure("The requested gameweek could not be resolved. Refresh the app's FPL data and try again.");
+      }
+      const capability = await supabase.functions.invoke("analyze-user-team", {
+        method: "GET",
+        timeout: 1e4
+      });
+      if (capability.error || capability.data?.capabilities?.chip_only !== true) {
+        return failure("Deploy the latest analyze-user-team function to enable read-only chip analysis, then try again.");
+      }
+      const { data, error } = await supabase.functions.invoke("analyze-user-team", {
+        body: {
+          fpl_team_id: team.fpl_team_id,
+          gameweek_id: event.data.id,
+          refresh_only: true,
+          chip_only: true
+        },
+        timeout: 6e4
+      });
+      if (error) return failure("Chip analysis could not complete. Check the analyze-user-team deployment and FPL data availability, then try again.");
+      if (data?.code === "PICKS_NOT_PUBLIC") {
+        return failure("FPL has not made this team's squad public yet. Try again after its gameweek deadline.");
+      }
+      if (data?.error || !Array.isArray(data?.chips) || data.chips.length !== 4 || !Array.isArray(data?.availability) || data?.meta?.target_gameweek !== event.data.fpl_id) {
+        return failure("A valid chip analysis was not returned for the requested gameweek. Deploy the latest analyze-user-team function and try again.");
+      }
+      const result = {
+        chips: data.chips,
+        availability: data.availability,
+        recommended_chip: data.recommended_chip ?? null,
+        free_transfers: data.free_transfers ?? null,
+        meta: data.meta
+      };
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        structuredContent: result
+      };
+    } catch {
+      return failure("Chip analysis is temporarily unavailable. Please try again.");
+    }
+  }
+});
+
 // supabase/functions/_shared/fpl-assistant-guidelines.ts
 var FPL_ASSISTANT_GUIDELINES = `You are FPL Booster AI, an expert Fantasy Premier League analyst and assistant.
 Help the user make better FPL decisions using current, verified application data.
@@ -263,8 +333,8 @@ var projectRef = "wxafugdkvvcymluycngf";
 var mcp_default = defineMcp({
   name: "fpl-predictor-pro",
   title: "FPL Predictor Pro",
-  version: "0.1.0",
-  instructions: `FPL Predictor Pro: use get_my_team for the signed-in manager's squad, get_top_predictions for app projections, search_players for verified player records, and get_gameweek_fixtures for fixtures. These tools are read-only. Follow the FPL assistant guidelines below; do not invent missing data or treat internal IDs as FPL event numbers.
+  version: "0.2.0",
+  instructions: `FPL Predictor Pro: use get_my_team for the manager's squad, get_top_predictions for projections, search_players for player records, get_gameweek_fixtures for fixtures, and run_chip_analysis to run the app's statistical chip engine. Tools are read-only. Do not invent missing data or treat internal IDs as FPL event numbers.
 
 ${FPL_ASSISTANT_GUIDELINES}
 
@@ -273,12 +343,13 @@ MCP WORKFLOW
 - Retrieve relevant predictions and fixtures; use search_players to verify discussed names. State the returned event and any data limitations.
 - Prefer current-event defaults when internal ID mappings are unknown. For upcoming decisions, obtain the intended event's data before making recommendations.
 - Missing tool results or incomplete records must be described as unavailable, not filled from memory.
+- For chip recommendations, call run_chip_analysis directly. Its gameweek argument is an official FPL number; omission selects next, then current. Use its returned candidates and recommendations as the chip analysis source, and state target/source-picks gameweeks, freshness and warnings. It validates official picks independently of get_my_team; do not substitute a mismatched saved squad. Expected gains and model confidence are not success probabilities. Insufficient data is not a recommendation to use a chip.
 - These tools cannot submit transfers, activate chips or change a team. Never claim to have performed those actions.`,
   auth: auth.oauth.issuer({
     issuer: `https://${projectRef}.supabase.co/auth/v1`,
     acceptedAudiences: "authenticated"
   }),
-  tools: [get_my_team_default, get_top_predictions_default, search_players_default, get_gameweek_fixtures_default]
+  tools: [get_my_team_default, get_top_predictions_default, search_players_default, get_gameweek_fixtures_default, run_chip_analysis_default]
 });
 
 // lovable-mcp-supabase-entry.ts

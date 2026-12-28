@@ -14,13 +14,24 @@ const requestSchema = z.object({
     required_error: 'FPL Team ID is required',
     invalid_type_error: 'FPL Team ID must be a number'
   }).int({ message: 'FPL Team ID must be an integer' }).positive({ message: 'FPL Team ID must be positive' }).max(100000000, { message: 'FPL Team ID is too large' }),
-  gameweek_id: z.number().int().positive().max(100).nullable().optional(),
+  // Internal database ID; it need not equal an official event number (1-38).
+  gameweek_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable().optional(),
   refresh_only: z.boolean().optional().default(false),
+  // MCP can run the same engine without refreshing saved squads or suggestions.
+  chip_only: z.boolean().optional().default(false),
 });
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
+  }
+
+  // Public capability metadata only. Older deployments reject an empty GET before
+  // doing any work, so MCP can verify chip_only support without risking a refresh.
+  if (req.method === 'GET') {
+    return new Response(JSON.stringify({ capabilities: { chip_only: true } }), {
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 
   try {
@@ -39,7 +50,7 @@ serve(async (req) => {
       });
     }
     
-    const { fpl_team_id, gameweek_id, refresh_only } = parseResult.data;
+    const { fpl_team_id, gameweek_id, refresh_only, chip_only } = parseResult.data;
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -125,11 +136,17 @@ serve(async (req) => {
     console.log(`Using gameweek ID: ${targetGwId}`);
 
     // Get gameweek fpl_id for API calls
-    const { data: gwData } = await supabase
+    const { data: gwData, error: gwError } = await supabase
       .from('gameweeks')
       .select('fpl_id')
       .eq('id', targetGwId)
       .single();
+
+    if (chip_only && (gwError || !Number.isInteger(gwData?.fpl_id) || gwData.fpl_id < 1)) {
+      return new Response(JSON.stringify({ error: 'The requested FPL gameweek could not be resolved.' }), {
+        status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     const fplGwId = gwData?.fpl_id || 1;
 
@@ -240,7 +257,7 @@ serve(async (req) => {
       .limit(1)
       .maybeSingle();
 
-    if (refresh_only && !existingTeam) {
+    if ((refresh_only || chip_only) && !existingTeam) {
       return new Response(JSON.stringify({ error: 'This team is no longer imported. Import it again to analyze it.' }), {
         status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
@@ -281,6 +298,12 @@ serve(async (req) => {
     const chipsAvailable = chipContext.availability
       .filter(chip => chip.state === 'available' || chip.state === 'active')
       .map(chip => chip.chip_name);
+
+    if (chip_only) {
+      return new Response(JSON.stringify(chipContext), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     // Save or update user team (scoped to the authenticated user)
     const userTeamData = {
