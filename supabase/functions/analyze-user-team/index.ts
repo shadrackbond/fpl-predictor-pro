@@ -36,20 +36,20 @@ serve(async (req) => {
 
   try {
     const body = await req.json();
-    
+
     // Validate input
     const parseResult = requestSchema.safeParse(body);
     if (!parseResult.success) {
       console.error('Validation error:', parseResult.error.errors);
-      return new Response(JSON.stringify({ 
-        error: 'Invalid input', 
+      return new Response(JSON.stringify({
+        error: 'Invalid input',
         details: parseResult.error.errors.map(e => ({ field: e.path.join('.'), message: e.message }))
       }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
     }
-    
+
     const { fpl_team_id, gameweek_id, refresh_only, chip_only } = parseResult.data;
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -290,14 +290,48 @@ serve(async (req) => {
       console.warn('Failed to fetch chip history (non-blocking):', e);
     }
 
-    const chipContext = await buildChipContext({
-      supabase, headers: fplHeaders, history: historyData, transfers: transfersData,
-      entry: entryData, picks: picksData, picksEvent: actualPicksGw, targetEvent: fplGwId,
-      squadIds: ourPlayerIds, startingIds: startingOurIds, benchIds: benchOurIds,
+    // Restored pre-PR #2 chip decisions use the existing stored predictions.
+    // Get predictions for the gameweek
+    const { data: predictions } = await supabase
+      .from('player_predictions')
+      .select(`
+        *,
+        player:player_id (
+          id, web_name, position, price, form, total_points, team_id,
+          teams:team_id (short_name)
+        )
+      `)
+      .eq('gameweek_id', targetGwId)
+      .order('predicted_points', { ascending: false });
+
+    // Get user's current players with predictions
+    const userPlayerPreds = predictions?.filter(p =>
+      ourPlayerIds.includes(p.player_id)
+    ) || [];
+
+    // Get all other players not in user's team
+    const otherPlayerPreds = predictions?.filter(p =>
+      !ourPlayerIds.includes(p.player_id)
+    ) || [];
+
+    const chipContext = buildChipContext({
+      history: historyData, picks: picksData, targetEvent: fplGwId, picksEvent: actualPicksGw,
+      squadIds: ourPlayerIds, predictions: predictions || [], savedChips: existingTeam?.chips_available,
     });
     const chipsAvailable = chipContext.availability
-      .filter(chip => chip.state === 'available' || chip.state === 'active')
-      .map(chip => chip.chip_name);
+      .filter(chip => chip.state === 'available').map(chip => chip.chip_name);
+
+
+    // Disabled December 29, 2026: PR #2 chip-analysis overhaul.
+    // Preserved as comments so it can be reviewed or restored without executing.
+    //     const chipContext = await buildChipContext({
+    //       supabase, headers: fplHeaders, history: historyData, transfers: transfersData,
+    //       entry: entryData, picks: picksData, picksEvent: actualPicksGw, targetEvent: fplGwId,
+    //       squadIds: ourPlayerIds, startingIds: startingOurIds, benchIds: benchOurIds,
+    //     });
+    //     const chipsAvailable = chipContext.availability
+    //       .filter(chip => chip.state === 'available' || chip.state === 'active')
+    //       .map(chip => chip.chip_name);
 
     if (chip_only) {
       return new Response(JSON.stringify(chipContext), {
@@ -316,7 +350,8 @@ serve(async (req) => {
       free_transfers: chipContext.free_transfers,
       bank: (picksData?.entry_history?.bank || 0) / 10,
       active_chip: picksData?.active_chip,
-      chips_available: chipContext.availability.some(chip => chip.state === 'unknown') ? null : chipsAvailable,
+      chips_available: chipsAvailable,
+      // Disabled PR #2: chips_available: chipContext.availability.some(chip => chip.state === 'unknown') ? null : chipsAvailable,
       player_ids: ourPlayerIds,
       captain_id: captainOurId,
       vice_captain_id: viceCaptainOurId,
@@ -354,32 +389,10 @@ serve(async (req) => {
 
     console.log('Team saved, generating transfer suggestions...');
 
-    // Get predictions for the gameweek
-    const { data: predictions } = await supabase
-      .from('player_predictions')
-      .select(`
-        *,
-        player:player_id (
-          id, web_name, position, price, form, total_points, team_id,
-          teams:team_id (short_name)
-        )
-      `)
-      .eq('gameweek_id', targetGwId)
-      .order('predicted_points', { ascending: false });
-
-    // Get user's current players with predictions
-    const userPlayerPreds = predictions?.filter(p =>
-      ourPlayerIds.includes(p.player_id)
-    ) || [];
-
-    // Get all other players not in user's team
-    const otherPlayerPreds = predictions?.filter(p =>
-      !ourPlayerIds.includes(p.player_id)
-    ) || [];
-
-    // Transfer/lineup rules are separate from the versioned chip decision engine.
+    // Transfer/lineup rules remain separate from the restored legacy chip rules.
     let aiResult: any = generateTeamAnalysis(userPlayerPreds, otherPlayerPreds);
-    aiResult.chip_analysis = chipContext.chips;
+    aiResult.chip_analysis = chipContext.chips.filter(chip => chipsAvailable.includes(chip.chip_name));
+    // Disabled PR #2: aiResult.chip_analysis = chipContext.chips;
 
     // Normalize team comparison so numbers are stable and match the Optimal Team page
     const predictedByPlayerId = new Map<number, number>();
@@ -442,24 +455,41 @@ serve(async (req) => {
         .insert(suggestionsToInsert);
     }
 
-    // Preserve independent gameweeks and full candidate/explanation detail; concurrent refreshes upsert.
+    // Persist the restored legacy fields. Keep scoped atomic upserts compatible
+    // with already-applied PR #2 migrations, clearing obsolete v2 projections.
     const { error: chipSaveError } = await supabase.from('chip_analysis').upsert(
       chipContext.chips.map(chip => ({
-        user_team_id: savedTeam.id,
-        gameweek_id: targetGwId,
-        chip_name: chip.chip_name,
-        success_percentage: null,
-        recommendation: chip.recommendation,
-        analysis: chip.analysis,
-        expected_gain: chip.expected_gain,
-        horizon: chip.horizon,
-        analysis_version: chipContext.meta.version,
-        details: chip,
-        metadata: chipContext.meta,
+        user_team_id: savedTeam.id, gameweek_id: targetGwId, chip_name: chip.chip_name,
+        success_percentage: chip.success_percentage, recommendation: chip.recommendation,
+        analysis: chip.analysis, expected_gain: null, horizon: null,
+        analysis_version: chipContext.meta.version, details: chip, metadata: chipContext.meta,
       })),
       { onConflict: 'user_team_id,gameweek_id,chip_name' },
     );
     if (chipSaveError) throw chipSaveError;
+
+
+    // Disabled December 29, 2026: PR #2 chip-analysis overhaul.
+    // Preserved as comments so it can be reviewed or restored without executing.
+    //     // Preserve independent gameweeks and full candidate/explanation detail; concurrent refreshes upsert.
+    //     const { error: chipSaveError } = await supabase.from('chip_analysis').upsert(
+    //       chipContext.chips.map(chip => ({
+    //         user_team_id: savedTeam.id,
+    //         gameweek_id: targetGwId,
+    //         chip_name: chip.chip_name,
+    //         success_percentage: null,
+    //         recommendation: chip.recommendation,
+    //         analysis: chip.analysis,
+    //         expected_gain: chip.expected_gain,
+    //         horizon: chip.horizon,
+    //         analysis_version: chipContext.meta.version,
+    //         details: chip,
+    //         metadata: chipContext.meta,
+    //       })),
+    //       { onConflict: 'user_team_id,gameweek_id,chip_name' },
+    //     );
+    //     if (chipSaveError) throw chipSaveError;
+    //
 
     // Get predictions for user's players to include in response
     const playerPredictionsMap: Record<number, number> = {};

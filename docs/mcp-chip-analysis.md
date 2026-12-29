@@ -1,7 +1,7 @@
 # Chip analysis through MCP
 
-`run_chip_analysis` runs the same `buildChipContext` / `analyzeChips` statistical
-engine used by the app's Chip Analysis panel. It calls `analyze-user-team` with
+`run_chip_analysis` runs the same restored pre-PR #2 legacy chip rules used by
+the app's Chip Analysis panel, through `buildChipContext` / `analyzeLegacyChips`. It calls `analyze-user-team` with
 `chip_only: true` and `refresh_only: true`, forwarding the verified OAuth caller's
 token. It uses the caller's most recently imported team and requires that import
 to still exist. It accepts no arbitrary user or team identifier.
@@ -15,18 +15,19 @@ resolves it to an internal database ID before invoking the app function. If
 omitted, it uses the stored next event, falling back to current. An unresolved
 event returns an error rather than silently analyzing GW1.
 
-The response includes all four chips, availability, recommended chip, expected
-gains, candidates, free transfers and analysis metadata. Preserve warnings,
-source-picks gameweek, target gameweek, forecast horizon and snapshot time when
-explaining it. An unavailable or insufficient-data result is not advice to play
-a chip. Model confidence and expected gain are not success probabilities.
+The response includes all four chips, history-count availability, recommended chip,
+legacy ratings, candidates, free transfers and metadata tagged `chips-legacy`.
+Used chips have an explicit unavailable result. Ratings are fixed heuristics,
+not calibrated probabilities. No v2 expected gains, future chip windows or
+readiness forecasts are calculated. The metadata preserves the target and
+source-picks gameweeks and snapshot time; explain its legacy limitations.
 
-This is a read-only, on-demand computation. It fetches official FPL public data
-and runs the existing ensemble locally in the function, using no LLM calls or AI
-credits. It does not save the result, refresh team records, regenerate saved
+This is a read-only, on-demand computation. It fetches official FPL public picks
+and history and reads stored player predictions, using no LLM calls or AI credits.
+It does not save the result, refresh team records, regenerate saved
 transfer suggestions, or activate any chip. Normal app requests omit `chip_only`
 and retain the existing persistence behavior. Public picks may lag transfers
-and lineup changes made before an upcoming deadline; the engine reports this.
+and lineup changes made before an upcoming deadline; check the source-picks gameweek.
 
 ## Deployment and verification
 

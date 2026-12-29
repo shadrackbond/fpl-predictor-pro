@@ -13,7 +13,7 @@ const analysis = {
     warnings: ['Budget unverified'], reasons: ['Missing history'],
   })),
   availability: [], recommended_chip: null, free_transfers: null,
-  meta: { target_gameweek: 18, source_picks_gameweek: 17, warnings: ['Using last public squad'] },
+  meta: { version: 'chips-legacy', target_gameweek: 18, source_picks_gameweek: 17, warnings: ['Using last public squad'] },
 };
 const toolCode = await build({
   entryPoints: ['src/lib/mcp/tools/run-chip-analysis.ts'], bundle: true,
@@ -126,6 +126,7 @@ await test('remote failures, nonpublic picks, stale deployment and wrong event p
     { response: { code: 'PICKS_NOT_PUBLIC', error: 'private response' } },
     { response: { team: { user_id: 'private account' }, chip_analysis: analysis.chips } },
     { response: { ...analysis, meta: { target_gameweek: 17 } } },
+    { response: { ...analysis, meta: { ...analysis.meta, version: 'chips-v2' } } },
   ]) {
     const result = await tool(options).invoke(); assert.equal(result.isError, true);
     assert.ok(!JSON.stringify(result).includes('private')); assert.ok(!JSON.stringify(result).includes('caller-test-token'));
@@ -137,8 +138,7 @@ await test('insufficient-data results retain warnings and exclude unrelated acco
   assert.ok(JSON.stringify(result).includes('Budget unverified')); assert.ok(!JSON.stringify(result).includes('private account'));
 });
 
-// Execute the real app handler with only runtime, remote services and chip engine mocked.
-// The existing test:chips suite exercises that engine and its official-snapshot adapter.
+// Execute the real app handler and restored legacy chip rules, mocking only runtime and remote services.
 const edgeCode = await build({
   entryPoints: ['supabase/functions/analyze-user-team/index.ts'], bundle: true, write: false,
   format: 'iife', platform: 'browser',
@@ -148,15 +148,13 @@ const edgeCode = await build({
     b.onLoad({ filter: /.*/, namespace: 'edge-mock' }, args => ({ contents: args.path.includes('std@')
       ? 'export const serve = handler => { globalThis.handler = handler; };'
       : 'export const createClient = () => globalThis.client;' }));
-    b.onResolve({ filter: /_shared\/chip-context.ts$/ }, () => ({ path: 'chip-context', namespace: 'chip-mock' }));
-    b.onLoad({ filter: /.*/, namespace: 'chip-mock' }, () => ({ contents: 'export const buildChipContext = input => globalThis.buildChipContext(input);' }));
   } }],
 });
 function edge(options: { authenticated?: boolean; imported?: boolean; eventMissing?: boolean } = {}) {
   const writes: string[] = [];
   const filters: Array<[string, string, unknown]> = [];
   const fetches: string[] = [];
-  let contexts = 0;
+  const chipRows: Array<Record<string, unknown>> = [];
   const picks = Array.from({ length: 15 }, (_, i) => ({ element: i + 101, position: i + 1, is_captain: i === 0, is_vice_captain: i === 1 }));
   const client = {
     auth: { getUser: async () => ({ data: { user: options.authenticated === false ? null : { id: 'user-a' } } }) },
@@ -166,12 +164,15 @@ function edge(options: { authenticated?: boolean; imported?: boolean; eventMissi
         order() { return this; }, limit() { return this; }, in() { return this; },
         update() { writes.push(`update ${table}`); return this; },
         insert() { writes.push(`insert ${table}`); return this; },
-        upsert() { writes.push(`upsert ${table}`); return this; },
+        upsert(rows: Array<Record<string, unknown>>) { writes.push(`upsert ${table}`); if (table === 'chip_analysis') chipRows.push(...rows); return this; },
         delete() { writes.push(`delete ${table}`); return this; },
         async single() { return { data: options.eventMissing ? null : { fpl_id: 18 }, error: null }; },
         async maybeSingle() { return { data: options.imported === false ? null : { id: 7, chips_available: [] }, error: null }; },
         then(done: (value: unknown) => unknown) {
-          return Promise.resolve({ data: picks.map((p, i) => ({ id: i + 1, fpl_id: p.element })), error: null }).then(done);
+          const data = table === 'player_predictions'
+            ? picks.map((p, i) => ({ player_id: i + 1, predicted_points: i === 0 ? 11 : 4, player: { web_name: `Player ${i + 1}`, position: 'MID', price: 5 } }))
+            : picks.map((p, i) => ({ id: i + 1, fpl_id: p.element }));
+          return Promise.resolve({ data, error: null }).then(done);
         },
       };
     },
@@ -186,41 +187,41 @@ function edge(options: { authenticated?: boolean; imported?: boolean; eventMissi
       if (url.includes('/event/')) return Response.json({ picks, active_chip: null, entry_history: { bank: 10 } });
       return Response.json({ name: 'Test XI', current_event: 17, started_event: 1 });
     },
-    buildChipContext: async (input: { squadIds: number[]; startingIds: number[]; benchIds: number[]; targetEvent: number; picksEvent: number }) => {
-      contexts++; assert.deepEqual(Array.from(input.squadIds), Array.from({ length: 15 }, (_, i) => i + 1));
-      assert.equal(input.startingIds.length, 11); assert.equal(input.benchIds.length, 4);
-      assert.equal(input.targetEvent, 18); assert.equal(input.picksEvent, 18); return analysis;
-    },
     handler: undefined as unknown as (request: Request) => Promise<Response>,
   };
   runInNewContext(edgeCode.outputFiles[0].text, sandbox);
   return { capabilities: () => sandbox.handler(new Request('https://example.test')),
     invoke: (body: unknown, token = true) => sandbox.handler(new Request('https://example.test', {
     method: 'POST', headers: token ? { Authorization: 'Bearer test-caller' } : {}, body: JSON.stringify(body),
-  })), writes, filters, fetches, contexts: () => contexts };
+  })), writes, filters, fetches, chipRows };
 }
 await test('bodyless capability probe exposes only supported modes and performs no IO', async () => {
   const api = edge(); const response = await api.capabilities();
   assert.equal(response.status, 200); assert.deepEqual(await response.json(), { capabilities: { chip_only: true } });
-  assert.equal(api.fetches.length, 0); assert.equal(api.writes.length, 0); assert.equal(api.contexts(), 0);
+  assert.equal(api.fetches.length, 0); assert.equal(api.writes.length, 0);
 });
-await test('chip-only endpoint runs the app engine with mapped picks and performs zero writes', async () => {
+await test('chip-only endpoint runs restored legacy rules with mapped picks and performs zero writes', async () => {
   const api = edge();
   const response = await api.invoke({ fpl_team_id: 12345, gameweek_id: 318, chip_only: true, refresh_only: true });
-  assert.equal(response.status, 200); assert.deepEqual(await response.json(), analysis);
-  assert.equal(api.contexts(), 1); assert.equal(api.writes.length, 0);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.meta.version, 'chips-legacy'); assert.equal(result.meta.target_gameweek, 18);
+  assert.equal(result.chips.length, 4); assert.equal(result.chips[3].best_candidate, 'Player 1');
+  assert.equal(result.chips[3].success_percentage, 65); assert.equal(result.chips[3].recommendation, 'use');
+  assert.ok(result.chips.every((chip: Record<string, unknown>) => !('expected_gain' in chip)));
+  assert.equal(api.writes.length, 0); assert.ok(api.fetches.every(url => !url.includes('bootstrap') && !url.includes('/fixtures/')));
   assert.ok(api.filters.some(([table, key, value]) => table === 'user_teams' && key === 'user_id' && value === 'user-a'));
   assert.ok(api.filters.some(([table, key, value]) => table === 'user_teams' && key === 'fpl_team_id' && value === 12345));
 });
 await test('chip-only cannot analyze an unimported team even when refresh_only is omitted', async () => {
   const api = edge({ imported: false });
   assert.equal((await api.invoke({ fpl_team_id: 12345, gameweek_id: 318, chip_only: true })).status, 409);
-  assert.equal(api.contexts(), 0); assert.equal(api.writes.length, 0);
+  assert.equal(api.writes.length, 0);
 });
 await test('chip-only endpoint never falls back to GW1 if event mapping disappears', async () => {
   const api = edge({ eventMissing: true });
   assert.equal((await api.invoke({ fpl_team_id: 12345, gameweek_id: 318, chip_only: true })).status, 409);
-  assert.equal(api.contexts(), 0); assert.ok(api.fetches.every(url => !url.includes('/event/')));
+  assert.ok(api.fetches.every(url => !url.includes('/event/')));
 });
 await test('chip-only endpoint rejects unauthenticated and malformed calls before FPL fetches', async () => {
   for (const api of [edge({ authenticated: false }), edge()]) {
@@ -235,6 +236,11 @@ await test('normal app analysis still takes the existing save path', async () =>
   const api = edge();
   const response = await api.invoke({ fpl_team_id: 12345, gameweek_id: 318, refresh_only: true });
   assert.equal(response.status, 200);
-  assert.equal(api.contexts(), 1); assert.ok(api.writes.includes('update user_teams'));
+  const result = await response.json();
+  assert.equal(result.chip_analysis_meta.version, 'chips-legacy');
+  assert.equal(result.chip_analysis[3].success_percentage, 65);
+  assert.ok(api.writes.includes('update user_teams')); assert.ok(api.writes.includes('upsert chip_analysis'));
+  assert.equal(api.chipRows[3].success_percentage, 65);
+  assert.equal(api.chipRows[3].expected_gain, null); assert.equal(api.chipRows[3].analysis_version, 'chips-legacy');
 });
 console.log(`${checks} MCP chip-analysis checks passed.`);
