@@ -289,8 +289,7 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
 
             <ChipAnalysis
               chips={analysisData.chip_analysis || []}
-              metadata={analysisData.chip_analysis_meta}
-              isStale={teamAnalysis.isError}
+              chipsAvailable={userTeam.chips_available as string[] || []}
               isLoading={isAnalyzing}
             />
 
@@ -303,3 +302,5 @@ export function MyTeamSection({ gameweekId }: MyTeamSectionProps) {
     </div>
   );
 }
+
+// Disabled PR #2 chip props: metadata={analysisData.chip_analysis_meta}, isStale={teamAnalysis.isError}

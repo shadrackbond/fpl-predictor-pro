@@ -8,7 +8,7 @@ export default defineTool({
   name: "run_chip_analysis",
   title: "Run my FPL chip analysis",
   description:
-    "Run the app's statistical chip analysis for the signed-in user's latest imported team. Returns Wildcard, Free Hit, Bench Boost and Triple Captain recommendations, expected gains, candidates and data warnings. Defaults to the next gameweek, then current. Uses fresh public FPL data and no AI credits; does not save changes or activate chips.",
+    "Run the app's restored legacy chip analysis for the signed-in user's latest imported team. Returns Wildcard, Free Hit, Bench Boost and Triple Captain recommendations, legacy heuristic ratings, candidates and limitations. Ratings are not calibrated probabilities; no expected gains are calculated. Defaults to the next gameweek, then current. Uses public FPL picks/history and stored player predictions and no AI credits; does not save changes or activate chips.",
   inputSchema: {
     gameweek: z.number().int().min(1).max(100).optional()
       .describe("Official FPL gameweek number, not an internal database ID. Omit to plan for the next gameweek, or current if no next event is set."),
@@ -70,7 +70,8 @@ export default defineTool({
         return failure("FPL has not made this team's squad public yet. Try again after its gameweek deadline.");
       }
       if (data?.error || !Array.isArray(data?.chips) || data.chips.length !== 4 ||
-          !Array.isArray(data?.availability) || data?.meta?.target_gameweek !== event.data.fpl_id) {
+          !Array.isArray(data?.availability) || data?.meta?.version !== 'chips-legacy' ||
+          data?.meta?.target_gameweek !== event.data.fpl_id) {
         return failure("A valid chip analysis was not returned for the requested gameweek. Deploy the latest analyze-user-team function and try again.");
       }
 
